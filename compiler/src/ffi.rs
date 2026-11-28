@@ -153,8 +153,8 @@ pub unsafe extern "C" fn mosh_runtime_submit_camera_frame(
         let Ok(frame) = LumaFrame::new(width, height, rotation_degrees, timestamp_ns, row_stride, pixel_stride, bytes) else { return false; };
         let guard = (*runtime).latest_camera_frame.lock();
         match guard {
-            Ok(mut slot) => { *slot = Some(frame); true }
-            Err(poisoned) => { *poisoned.into_inner() = Some(frame); true }
+            Ok(mut slot) => { *slot = Some(frame.clone()); (*runtime).interpreter.set_camera_frame(Some(frame)); true }
+            Err(poisoned) => { *poisoned.into_inner() = Some(frame.clone()); (*runtime).interpreter.set_camera_frame(Some(frame)); true }
         }
     })).unwrap_or(false)
 }
@@ -209,6 +209,21 @@ mod tests {
         assert_eq!(latest_camera_frame(unsafe { &*runtime }).unwrap().timestamp_ns, 123);
         // SAFETY: runtime is freed exactly once.
         unsafe { mosh_runtime_free(runtime) };
+    }
+    #[test]
+    fn mosh_source_can_read_camera_frame_metadata_and_pixels() {
+        let runtime = mosh_runtime_new();
+        let pixels = [10u8, 20, 30, 40];
+        // SAFETY: runtime is live and pixels remains readable during submission.
+        assert!(unsafe { mosh_runtime_submit_camera_frame(runtime, 2, 2, 0, 500, 2, 1, pixels.as_ptr(), pixels.len()) });
+        let source = CString::new(concat!("device.camera.pixel(1, 1)", "\n")).unwrap();
+        // SAFETY: runtime and source are valid for this call.
+        let output = unsafe { mosh_runtime_eval(runtime, source.as_ptr()) };
+        // SAFETY: output is a valid owned C string from the ABI.
+        let json = unsafe { CStr::from_ptr(output) }.to_str().unwrap().to_owned();
+        assert!(json.contains("\"value\":\"40\""), "{json}");
+        // SAFETY: release both ABI allocations exactly once.
+        unsafe { mosh_string_free(output); mosh_runtime_free(runtime); }
     }
     #[test]
     fn c_abi_creates_evaluates_and_frees_a_runtime() {
