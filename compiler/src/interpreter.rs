@@ -1767,8 +1767,8 @@ message
     #[test]
     fn camera_threshold_mask_and_regions_are_stride_aware_and_deterministic() {
         let mut interpreter = Interpreter::new();
-        interpreter.set_camera_frame(Some(LumaFrame::new(3, 2, 0, 9, 4, 2,
-            vec![0, 255, 90, 255, 90, 255, 0, 255, 90, 255, 0]).unwrap()));
+        interpreter.set_camera_frame(Some(LumaFrame::new(3, 2, 0, 9, 8, 2,
+            vec![0, 255, 90, 255, 90, 255, 255, 255, 90, 255, 0, 255, 0]).unwrap()));
         let evaluate = |interpreter: &mut Interpreter, source: &str| {
             let program = parse(&tokenize(source).unwrap()).unwrap();
             interpreter.execute(&program).unwrap()
@@ -1778,7 +1778,7 @@ message
         assert_eq!(mask.borrow().get("width"), Some(&Value::Integer(3)));
         assert_eq!(mask.borrow().get("height"), Some(&Value::Integer(2)));
         let Some(Value::List(bits)) = mask.borrow().get("mask") else { panic!("expected mask list"); };
-        assert_eq!(*bits.borrow(), vec![Value::Integer(0), Value::Integer(1), Value::Integer(1), Value::Integer(0), Value::Integer(1), Value::Integer(0)]);
+        assert_eq!(*bits.borrow(), vec![Value::Integer(0), Value::Integer(1), Value::Integer(1), Value::Integer(1), Value::Integer(0), Value::Integer(0)]);
         let regions = evaluate(&mut interpreter, "device.camera.regions(50)\n");
         let Value::List(regions) = regions else { panic!("expected region list"); };
         assert_eq!(regions.borrow().len(), 2);
