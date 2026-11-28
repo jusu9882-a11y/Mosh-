@@ -869,7 +869,12 @@ impl Interpreter {
                 while if step > 0 { current < stop } else { current > stop } {
                     if values.len() >= 1_000_000 { return Err(self.error("range() exceeds the 1,000,000 item safety limit", span)); }
                     values.push(Value::Integer(current));
-                    current = current.checked_add(step).ok_or_else(|| self.error("range() integer overflow", span))?;
+                    // If the next step overflows i64, it is necessarily beyond
+                    // the representable stop bound in the direction of travel.
+                    // Python-style range semantics therefore finish the sequence
+                    // instead of reporting an overflow after its final valid item.
+                    let Some(next) = current.checked_add(step) else { break; };
+                    current = next;
                 }
                 Ok(Value::List(Rc::new(RefCell::new(values))))
             }
@@ -1531,6 +1536,24 @@ mod tests {
         assert_eq!(run("float(\"2.5\")\n").unwrap(), Value::Float(2.5));
         assert_eq!(run("str(42)\n").unwrap(), Value::String("42".into()));
         assert_eq!(run("type([1])\n").unwrap(), Value::String("list".into()));
+    }
+
+    #[test]
+    fn range_handles_i64_boundary_steps_without_false_overflow() {
+        assert_eq!(
+            run("range(9223372036854775806, 9223372036854775807, 2)\\n").unwrap(),
+            Value::List(Rc::new(RefCell::new(vec![Value::Integer(i64::MAX - 1)])))
+        );
+        assert_eq!(
+            run("range(-9223372036854775807, -9223372036854775808, -2)\\n").unwrap(),
+            Value::List(Rc::new(RefCell::new(vec![Value::Integer(i64::MIN + 1)])))
+        );
+        assert_eq!(
+            run("range(5, -1, -2)\\n").unwrap(),
+            Value::List(Rc::new(RefCell::new(vec![
+                Value::Integer(5), Value::Integer(3), Value::Integer(1)
+            ])))
+        );
     }
 
     #[test]
