@@ -6,15 +6,15 @@
 use std::ffi::{CStr, CString};
 use std::ptr;
 
-use jni::objects::{JObject, JString};
-use jni::sys::{jlong, jstring};
+use jni::objects::{JByteArray, JObject, JString};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 
 use std::sync::Arc;
 
 use crate::android_backend::AndroidBackend;
 use crate::ffi::{
-    mosh_runtime_eval, mosh_runtime_free, mosh_runtime_new, mosh_runtime_version,
+    mosh_runtime_eval, mosh_runtime_free, mosh_runtime_new, mosh_runtime_version, mosh_runtime_submit_camera_frame,
     mosh_string_free, MoshRuntime,
 };
 
@@ -80,6 +80,18 @@ pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeEval(
     java_string(&mut env, output)
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeSubmitCameraFrame(
+    mut env: JNIEnv, _this: JObject, handle: jlong, width: jint, height: jint,
+    rotation_degrees: jint, timestamp_ns: jlong, row_stride: jint, pixel_stride: jint,
+    luma: JByteArray,
+) -> jboolean {
+    if handle == 0 || width <= 0 || height <= 0 || row_stride <= 0 || pixel_stride <= 0 || timestamp_ns < 0 { return 0; }
+    let bytes = match env.convert_byte_array(&luma) { Ok(bytes) => bytes, Err(_) => return 0 };
+    let runtime = handle as usize as *mut MoshRuntime;
+    // SAFETY: Kotlin serializes this short native update against runtime close.
+    unsafe { mosh_runtime_submit_camera_frame(runtime, width as u32, height as u32, rotation_degrees as u16, timestamp_ns as u64, row_stride as usize, pixel_stride as usize, bytes.as_ptr(), bytes.len()) as jboolean }
+}
 #[no_mangle]
 pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeVersion(
     mut env: JNIEnv,

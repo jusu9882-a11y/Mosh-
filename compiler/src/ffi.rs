@@ -9,16 +9,20 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use crate::interpreter::Interpreter;
+use crate::device_stream::LumaFrame;
+use std::sync::Mutex;
 use crate::{lexer, parser};
 
 pub struct MoshRuntime {
     interpreter: Interpreter,
+    latest_camera_frame: Mutex<Option<LumaFrame>>,
 }
 
 impl MoshRuntime {
     pub fn with_backend(backend: std::sync::Arc<dyn crate::device::DeviceBackend>) -> Self {
         Self {
             interpreter: Interpreter::with_device_backend(backend),
+            latest_camera_frame: Mutex::new(None),
         }
     }
 }
@@ -64,6 +68,7 @@ pub extern "C" fn mosh_runtime_new() -> *mut MoshRuntime {
     catch_unwind(|| {
         Box::into_raw(Box::new(MoshRuntime {
             interpreter: Interpreter::new(),
+            latest_camera_frame: Mutex::new(None),
         }))
     })
     .unwrap_or(ptr::null_mut())
@@ -129,6 +134,35 @@ pub unsafe extern "C" fn mosh_runtime_eval(
     }
 }
 
+/// Submit an owned camera luminance frame from a platform host. The frame is
+/// validated and copied into the runtime; no JNI or CameraX memory is retained.
+///
+/// # Safety
+/// runtime must be live. luma must reference luma_len readable bytes for this
+/// call. The host must serialize this operation with evaluation and destruction.
+#[no_mangle]
+pub unsafe extern "C" fn mosh_runtime_submit_camera_frame(
+    runtime: *mut MoshRuntime, width: u32, height: u32, rotation_degrees: u16,
+    timestamp_ns: u64, row_stride: usize, pixel_stride: usize,
+    luma: *const u8, luma_len: usize,
+) -> bool {
+    if runtime.is_null() || luma.is_null() || luma_len == 0 || luma_len > crate::device_stream::MAX_FRAME_BYTES { return false; }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer validity is part of the caller contract.
+        let bytes = std::slice::from_raw_parts(luma, luma_len).to_vec();
+        let Ok(frame) = LumaFrame::new(width, height, rotation_degrees, timestamp_ns, row_stride, pixel_stride, bytes) else { return false; };
+        let guard = (*runtime).latest_camera_frame.lock();
+        match guard {
+            Ok(mut slot) => { *slot = Some(frame); true }
+            Err(poisoned) => { *poisoned.into_inner() = Some(frame); true }
+        }
+    })).unwrap_or(false)
+}
+
+/// Clone the latest validated camera frame for a runtime consumer.
+pub fn latest_camera_frame(runtime: &MoshRuntime) -> Option<LumaFrame> {
+    runtime.latest_camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
 /// Return the Mosh runtime version as an owned C string.
 ///
 /// # Safety
@@ -159,6 +193,23 @@ mod tests {
     use super::*;
     use std::ffi::CString;
 
+    #[test]
+    fn native_camera_frame_submission_validates_and_replaces_owned_snapshot() {
+        let runtime = mosh_runtime_new();
+        let first = [10u8, 20, 30, 40];
+        // SAFETY: runtime is live and first remains readable for this call.
+        assert!(unsafe { mosh_runtime_submit_camera_frame(runtime, 2, 2, 90, 123, 2, 1, first.as_ptr(), first.len()) });
+        let snapshot = latest_camera_frame(unsafe { &*runtime }).unwrap();
+        assert_eq!(snapshot.width, 2);
+        assert_eq!(snapshot.rotation_degrees, 90);
+        assert_eq!(snapshot.luma, first);
+        // Invalid frame layout must not replace the last valid frame.
+        // SAFETY: runtime is live and first remains readable for this call.
+        assert!(!unsafe { mosh_runtime_submit_camera_frame(runtime, 2, 2, 45, 124, 2, 1, first.as_ptr(), first.len()) });
+        assert_eq!(latest_camera_frame(unsafe { &*runtime }).unwrap().timestamp_ns, 123);
+        // SAFETY: runtime is freed exactly once.
+        unsafe { mosh_runtime_free(runtime) };
+    }
     #[test]
     fn c_abi_creates_evaluates_and_frees_a_runtime() {
         let runtime = mosh_runtime_new();
