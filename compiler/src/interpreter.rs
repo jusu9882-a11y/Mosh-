@@ -1777,12 +1777,14 @@ message
         let Value::Dict(mask) = mask else { panic!("expected threshold mask dictionary"); };
         assert_eq!(mask.borrow().get("width"), Some(&Value::Integer(3)));
         assert_eq!(mask.borrow().get("height"), Some(&Value::Integer(2)));
-        let Some(Value::List(bits)) = mask.borrow().get("mask") else { panic!("expected mask list"); };
+        let mask_entries = mask.borrow();
+        let Some(Value::List(bits)) = mask_entries.get("mask") else { panic!("expected mask list"); };
         assert_eq!(*bits.borrow(), vec![Value::Integer(0), Value::Integer(1), Value::Integer(1), Value::Integer(1), Value::Integer(0), Value::Integer(0)]);
         let regions = evaluate(&mut interpreter, "device.camera.regions(50)\n");
         let Value::List(regions) = regions else { panic!("expected region list"); };
-        assert_eq!(regions.borrow().len(), 2);
-        let Value::Dict(first) = &regions.borrow()[0] else { panic!("expected region dictionary"); };
+        let region_values = regions.borrow();
+        assert_eq!(region_values.len(), 2);
+        let Value::Dict(first) = &region_values[0] else { panic!("expected region dictionary"); };
         assert_eq!(first.borrow().get("x"), Some(&Value::Integer(1)));
         assert_eq!(first.borrow().get("y"), Some(&Value::Integer(0)));
         assert_eq!(first.borrow().get("width"), Some(&Value::Integer(2)));
