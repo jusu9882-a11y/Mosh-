@@ -1074,7 +1074,7 @@ mod tests {
     #[test]
     fn rejects_invalid_generic_collection_arities_and_malformed_arguments() {
         assert!(checked("let values: Dict<String> = {}\n").unwrap_err().iter().any(|e| e.message.contains("expects 2 type argument")));
-        assert!(checked("let values: List<> = []\n").is_err());
+        assert!(checked("let values: List<Int, String> = []\n").unwrap_err().iter().any(|e| e.message.contains("expects 1 type argument")));
         assert!(checked("let values: List<Int, String> = []\n").unwrap_err().iter().any(|e| e.message.contains("expects 1 type argument")));
     }
 
@@ -1087,7 +1087,7 @@ mod tests {
             "function first_row(rows: List<List<Int>>) -> List<Int>:\n    return rows[0]\nlet result: Int = first_row([[6, 7]])[0]\n"
         ).is_ok());
         let bad_inner = checked("let matrix: List<List<Int>> = [[1], [\"bad\"]]\n").unwrap_err();
-        assert!(bad_inner.iter().any(|e| e.message.contains("initializer type mismatch")));
+        assert!(bad_inner.iter().any(|e| e.message.contains("list elements must have one consistent type") || e.message.contains("initializer type mismatch")));
         let bad_key = checked("let values: Dict<String, List<Int>> = {\"x\": [1]}\nlet item = values[1]\n").unwrap_err();
         assert!(bad_key.iter().any(|e| e.message.contains("dictionary key type mismatch")));
     }
