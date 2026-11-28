@@ -176,6 +176,80 @@ fn type_compatible(actual: &Type, expected: &Type) -> bool {
     }
 }
 
+/// Parse a complete type expression, splitting generic arguments only at
+/// their own nesting depth. This keeps List<Dict<String, List<Int>>> intact.
+fn parse_type_name(source: &str) -> Result<Type, String> {
+    let source = source.trim();
+    let Some(open) = source.find('<') else {
+        return Type::from_name(source)
+            .ok_or_else(|| format!("unknown type '{source}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit"));
+    };
+    if !source.ends_with('>') {
+        return Err(format!("malformed generic type '{source}': expected closing '>'"));
+    }
+    let base = source[..open].trim();
+    let inner = &source[open + 1..source.len() - 1];
+    let mut arguments = Vec::new();
+    let mut depth = 0usize;
+    let mut begin = 0usize;
+    for (index, character) in inner.char_indices() {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                if depth == 0 {
+                    return Err(format!("malformed generic type '{source}': unexpected '>'"));
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 => {
+                let part = inner[begin..index].trim();
+                if part.is_empty() {
+                    return Err(format!("malformed generic type '{source}': empty type argument"));
+                }
+                arguments.push(part);
+                begin = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Err(format!("malformed generic type '{source}': unclosed nested type"));
+    }
+    let last = inner[begin..].trim();
+    if !last.is_empty() {
+        arguments.push(last);
+    } else {
+        return Err(format!("malformed generic type '{source}': empty type argument"));
+    }
+
+    let constructor = Type::from_name(base)
+        .ok_or_else(|| format!("unknown type '{base}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit"))?;
+    let expected = match constructor {
+        Type::List => Some(1usize),
+        Type::Dict => Some(2usize),
+        Type::Tuple => None,
+        _ => Some(0usize),
+    };
+    if let Some(expected) = expected {
+        if arguments.len() != expected {
+            return Err(format!("type '{base}' expects {expected} type argument(s), found {}", arguments.len()));
+        }
+    } else if arguments.is_empty() {
+        return Err("Tuple requires at least one element type argument".into());
+    }
+
+    let resolved = arguments.iter().map(|argument| parse_type_name(argument)).collect::<Result<Vec<_>, _>>()?;
+    match constructor {
+        Type::List => Ok(Type::ListOf(Box::new(resolved.into_iter().next().expect("List arity checked")))),
+        Type::Dict => {
+            let mut types = resolved.into_iter();
+            Ok(Type::DictOf(Box::new(types.next().expect("Dict key arity checked")), Box::new(types.next().expect("Dict value arity checked"))))
+        }
+        Type::Tuple => Ok(Type::TupleOf(resolved)),
+        _ => Err(format!("type '{base}' does not accept generic arguments")),
+    }
+}
+
 impl Checker {
     fn push_scope(&mut self) {
         self.scopes.push(Scope::default());
@@ -192,62 +266,12 @@ impl Checker {
     }
 
     fn resolve_type(&mut self, syntax: &TypeExpr) -> Option<Type> {
-        let (base, arguments) = match syntax.name.split_once('<') {
-            Some((base, rest)) => (base, Some(rest.strip_suffix('>').unwrap_or(rest))),
-            None => (syntax.name.as_str(), None),
-        };
-        let Some(ty) = Type::from_name(base) else {
-            self.error(
-                format!("unknown type '{}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit", base),
-                syntax.span,
-            );
-            return None;
-        };
-        let Some(argument_text) = arguments else {
-            return Some(ty);
-        };
-        let args = argument_text.split(',').collect::<Vec<_>>();
-        let expected_arity = match ty {
-            Type::List => Some(1),
-            Type::Dict => Some(2),
-            Type::Tuple => None,
-            _ => Some(0),
-        };
-        if let Some(expected) = expected_arity {
-            if args.len() != expected {
-                self.error(
-                    format!("type '{base}' expects {expected} type argument(s), found {}", args.len()),
-                    syntax.span,
-                );
-                return None;
+        match parse_type_name(&syntax.name) {
+            Ok(ty) => Some(ty),
+            Err(message) => {
+                self.error(message, syntax.span);
+                None
             }
-        } else if args.is_empty() {
-            self.error("Tuple requires at least one element type argument", syntax.span);
-            return None;
-        }
-        let mut resolved = Vec::with_capacity(args.len());
-        for argument in &args {
-            let Some(argument_type) = Type::from_name(argument) else {
-                self.error(
-                    format!("unsupported or unknown generic type argument '{argument}'; nested collection types are not supported yet"),
-                    syntax.span,
-                );
-                return None;
-            };
-            if matches!(argument_type, Type::List | Type::Dict | Type::Tuple) {
-                self.error(
-                    format!("unsupported or unknown generic type argument '{argument}'; nested collection types are not supported yet"),
-                    syntax.span,
-                );
-                return None;
-            }
-            resolved.push(argument_type);
-        }
-        match ty {
-            Type::List => Some(Type::ListOf(Box::new(resolved.remove(0)))),
-            Type::Dict => Some(Type::DictOf(Box::new(resolved.remove(0)), Box::new(resolved.remove(0)))),
-            Type::Tuple => Some(Type::TupleOf(resolved)),
-            other => Some(other),
         }
     }
 
@@ -1048,9 +1072,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_generic_collection_arities_and_nested_arguments() {
+    fn rejects_invalid_generic_collection_arities_and_malformed_arguments() {
         assert!(checked("let values: Dict<String> = {}\n").unwrap_err().iter().any(|e| e.message.contains("expects 2 type argument")));
-        assert!(checked("let values: List<List> = []\n").unwrap_err().iter().any(|e| e.message.contains("nested collection types")));
+        assert!(checked("let values: List<> = []\n").is_err());
+        assert!(checked("let values: List<Int, String> = []\n").unwrap_err().iter().any(|e| e.message.contains("expects 1 type argument")));
+    }
+
+    #[test]
+    fn supports_recursively_nested_generic_collection_types() {
+        assert!(checked(
+            "let matrix: List<List<Int>> = [[1, 2], [3, 4]]\nlet first_row: List<Int> = matrix[0]\nlet first: Int = matrix[0][0]\nlet lookup: Dict<String, List<Int>> = {\"scores\": [8, 9]}\nlet score: Int = lookup[\"scores\"][1]\nlet records: List<Dict<String, Int>> = [{\"age\": 30}]\nlet age: Int = records[0][\"age\"]\nlet nested_tuple: Tuple<String, List<Int>> = (\"values\", [4, 5])\nlet tuple_value: Int = nested_tuple[1][0]\n"
+        ).is_ok());
+        assert!(checked(
+            "function first_row(rows: List<List<Int>>) -> List<Int>:\n    return rows[0]\nlet result: Int = first_row([[6, 7]])[0]\n"
+        ).is_ok());
+        let bad_inner = checked("let matrix: List<List<Int>> = [[1], [\"bad\"]]\n").unwrap_err();
+        assert!(bad_inner.iter().any(|e| e.message.contains("initializer type mismatch")));
+        let bad_key = checked("let values: Dict<String, List<Int>> = {\"x\": [1]}\nlet item = values[1]\n").unwrap_err();
+        assert!(bad_key.iter().any(|e| e.message.contains("dictionary key type mismatch")));
     }
 
     #[test]
