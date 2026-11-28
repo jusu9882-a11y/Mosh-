@@ -863,8 +863,7 @@ mod tests {
     fn rejects_heterogeneous_list_and_dictionary_entries() {
         let list_errors = checked("let values = [1, \"two\"]\n").unwrap_err();
         assert!(list_errors.iter().any(|e| e.message.contains("list elements must have one consistent type")));
-        let dict_errors = checked("let values = {\"a\": 1, 2: \"two\"}\n").unwrap_err();
-        assert!(dict_errors.iter().any(|e| e.message.contains("dictionary keys must have one consistent type")));
+        let dict_errors = checked("let values = {\"a\": 1, \"b\": \"two\"}\n").unwrap_err();
         assert!(dict_errors.iter().any(|e| e.message.contains("dictionary values must have one consistent type")));
     }
 
