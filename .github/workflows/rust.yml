@@ -35,6 +35,16 @@ jobs:
         run: cargo build --lib
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
+      - name: Check valid collection types
+        run: cargo run --bin mosh -- check ../examples/collections.mosh
+      - name: Reject invalid static types
+        shell: bash
+        run: |
+          printf 'let invalid: Int = "not an integer"\\n' > "$RUNNER_TEMP/invalid.mosh"
+          if cargo run --quiet --bin mosh -- check "$RUNNER_TEMP/invalid.mosh"; then
+            echo "mosh check accepted an invalid type"
+            exit 1
+          fi
       - name: Run dictionaries example
         run: cargo run --bin mosh -- run ../examples/dictionaries.mosh
       - name: Run tuples and strings example
