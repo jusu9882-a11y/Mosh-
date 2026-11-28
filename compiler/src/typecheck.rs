@@ -1073,7 +1073,7 @@ mod tests {
         assert!(checked("mut values: List<Int> = [1]\nvalues[0] = 2\n").is_ok());
         let list_error = checked("mut values: List<Int> = [1]\nvalues[0] = \"bad\"\n").unwrap_err();
         assert!(list_error.iter().any(|e| e.message.contains("list element assignment type mismatch")));
-        let dict_error = checked("let mut values: Dict<String, Int> = {\"a\": 1}\nvalues[\"a\"] = \"bad\"\n").unwrap_err();
+        let dict_error = checked("mut values: Dict<String, Int> = {\"a\": 1}\nvalues[\"a\"] = \"bad\"\n").unwrap_err();
         assert!(dict_error.iter().any(|e| e.message.contains("dictionary value assignment type mismatch")));
     }
 
