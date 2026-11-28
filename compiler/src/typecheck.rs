@@ -1461,12 +1461,20 @@ let result = remove(mapping, 1)
     }
     #[test]
     fn imported_module_members_are_deferred_to_runtime() {
-        assert!(checked("import \\\"./math.mosh\\\" as math\\nfunction main():\\n    let answer = math.add(2, 3)\\n").is_ok());
+        assert!(checked(r#"import "./math.mosh" as math
+function main():
+    let answer = math.add(2, 3)
+"#).is_ok());
     }
 
     #[test]
     fn imported_module_values_can_be_passed_to_functions() {
-        assert!(checked("import \\\"./data.mosh\\\" as data\\nfunction consume(value: Int):\\n    print(value)\\nfunction main():\\n    consume(data.answer)\\n").is_ok());
+        assert!(checked(r#"import "./data.mosh" as data
+function consume(value: Int):
+    print(value)
+function main():
+    consume(data.answer)
+"#).is_ok());
     }
 
 }
