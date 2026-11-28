@@ -748,7 +748,7 @@ impl Checker {
                                         if elements.iter().any(|item| !type_compatible(item, &element) || !type_compatible(&element, item)) {
                                             if name == "sorted" { self.error("sorted() requires a homogeneous tuple", *span); }
                                         }
-                                        if name == "sorted" && !matches!(element, Type::Int | Type::Float | Type::String | Type::Unknown) {
+                                        if name == "sorted" && !matches!(&element, Type::Int | Type::Float | Type::String | Type::Unknown) {
                                             self.error(format!("sorted() elements must be numeric or String, found {element}"), *span);
                                         }
                                         Type::ListOf(Box::new(if elements.iter().all(|item| item == &element) { element } else { Type::Unknown }))
