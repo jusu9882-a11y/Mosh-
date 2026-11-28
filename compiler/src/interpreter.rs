@@ -885,7 +885,7 @@ impl Interpreter {
                     Value::Dict(values) => values.borrow().len(),
                     Value::Tuple(values) => values.len(),
                     Value::String(value) => value.chars().count(),
-                    _ => return Err(self.error("len() expects a list, dictionary, or string", span)),
+                    _ => return Err(self.error("len() expects a list, dictionary, tuple, or string", span)),
                 };
                 Ok(Value::Integer(length as i64))
             }
@@ -1621,6 +1621,7 @@ mod tests {
     #[test]
     fn mutates_list_items_and_supports_push_pop_and_len() {
         assert_eq!(run("mut values = [1, 2]\nvalues[0] = 9\npush(values, 3)\nlet removed = pop(values)\nlen(values) + values[0] + removed\n").unwrap(), Value::Integer(14));
+        assert!(run("len(1)\\n").unwrap_err().message.contains("tuple, or string"));
     }
 
     #[test]
