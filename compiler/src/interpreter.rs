@@ -464,7 +464,7 @@ impl Interpreter {
                         else { Err(self.error(&format!("std.{module} has no function '{name}'"), *span)) }
                     },
                     Value::DeviceModule(module) => {
-                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "frame", "latest_frame", "capture", "pixel"];
+                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above"];
                         if METHODS.contains(&name.as_str()) {
                             Ok(Value::DeviceFunction(module.clone(), name.clone()))
                         } else {
@@ -510,6 +510,49 @@ impl Interpreter {
             if *x < 0 || *y < 0 || *x >= frame.width as i64 || *y >= frame.height as i64 { return Err(self.error("camera pixel coordinates are outside the frame", span)); }
             let offset = (*y as usize).checked_mul(frame.row_stride).and_then(|v| v.checked_add((*x as usize).checked_mul(frame.pixel_stride)?)).ok_or_else(|| self.error("camera pixel offset overflow", span))?;
             return frame.luma.get(offset).copied().map(|value| Value::Integer(value as i64)).ok_or_else(|| self.error("camera pixel buffer is shorter than its declared layout", span));
+        }
+        if module == "camera" && matches!(method, "mean_luma" | "min_luma" | "max_luma" | "histogram" | "count_above") {
+            let threshold = if method == "count_above" {
+                if args.len() != 1 { return Err(self.error("device.camera.count_above(threshold) expects exactly one integer from 0 to 255", span)); }
+                match args[0] {
+                    Value::Integer(value) if (0..=255).contains(&value) => Some(value as u8),
+                    _ => return Err(self.error("camera threshold must be an integer from 0 to 255", span)),
+                }
+            } else {
+                if !args.is_empty() { return Err(self.error(&format!("device.camera.{method}() expects no arguments"), span)); }
+                None
+            };
+            let frame = self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+                .ok_or_else(|| self.error("no camera frame is available; attach and start the Android camera, then poll a frame first", span))?;
+            let mut histogram = if method == "histogram" { Some(vec![0i64; 256]) } else { None };
+            let mut minimum = u8::MAX;
+            let mut maximum = u8::MIN;
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            let mut above = 0i64;
+            for y in 0..frame.height as usize {
+                for x in 0..frame.width as usize {
+                    let offset = y.checked_mul(frame.row_stride)
+                        .and_then(|row| row.checked_add(x.checked_mul(frame.pixel_stride)?))
+                        .ok_or_else(|| self.error("camera pixel offset overflow", span))?;
+                    let pixel = *frame.luma.get(offset)
+                        .ok_or_else(|| self.error("camera pixel buffer is shorter than its declared layout", span))?;
+                    minimum = minimum.min(pixel);
+                    maximum = maximum.max(pixel);
+                    sum += pixel as u64;
+                    count += 1;
+                    if threshold.is_some_and(|limit| pixel > limit) { above += 1; }
+                    if let Some(bins) = histogram.as_mut() { bins[pixel as usize] += 1; }
+                }
+            }
+            return match method {
+                "mean_luma" => Ok(Value::Integer((sum / count) as i64)),
+                "min_luma" => Ok(Value::Integer(minimum as i64)),
+                "max_luma" => Ok(Value::Integer(maximum as i64)),
+                "count_above" => Ok(Value::Integer(above)),
+                "histogram" => Ok(Value::List(Rc::new(RefCell::new(histogram.unwrap().into_iter().map(Value::Integer).collect())))),
+                _ => unreachable!(),
+            };
         }
         if !args.is_empty() {
             return Err(self.error(&format!("device.{module}.{method}() expects no arguments"), span));
@@ -1626,6 +1669,31 @@ message
         assert_eq!(run("let data = {\"b\": 20, \"a\": 10}\nvalues(data)[0]\n").unwrap(), Value::Integer(10));
         assert!(run("sorted([1, \"two\"])\n").unwrap_err().message.contains("all be numbers or all be strings"));
         assert!(run("values([1, 2])\n").unwrap_err().message.contains("dictionary"));
+    }
+
+    #[test]
+    fn camera_vision_statistics_respect_row_and_pixel_strides() {
+        let mut interpreter = Interpreter::new();
+        interpreter.set_camera_frame(Some(LumaFrame::new(2, 2, 0, 7, 4, 2, vec![10, 0, 20, 0, 30, 0, 40]).unwrap()));
+        let evaluate = |interpreter: &mut Interpreter, source: &str| {
+            let program = parse(&tokenize(source).unwrap()).unwrap();
+            interpreter.execute(&program).unwrap()
+        };
+        assert_eq!(evaluate(&mut interpreter, "device.camera.mean_luma()\n"), Value::Integer(25));
+        assert_eq!(evaluate(&mut interpreter, "device.camera.min_luma()\n"), Value::Integer(10));
+        assert_eq!(evaluate(&mut interpreter, "device.camera.max_luma()\n"), Value::Integer(40));
+        assert_eq!(evaluate(&mut interpreter, "device.camera.count_above(20)\n"), Value::Integer(2));
+        let histogram = evaluate(&mut interpreter, "device.camera.histogram()\n");
+        let Value::List(bins) = histogram else { panic!("expected histogram list"); };
+        assert_eq!(bins.borrow().len(), 256);
+        assert_eq!(bins.borrow()[10], Value::Integer(1));
+        assert_eq!(bins.borrow()[40], Value::Integer(1));
+    }
+
+    #[test]
+    fn camera_vision_statistics_validate_threshold_and_frame_presence() {
+        assert!(run("device.camera.count_above(256)\n").unwrap_err().message.contains("0 to 255"));
+        assert!(run("device.camera.mean_luma()\n").unwrap_err().message.contains("no camera frame"));
     }
 
     #[test]
