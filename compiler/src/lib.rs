@@ -16,7 +16,7 @@ pub mod module_registry;
 pub mod ownership;
 pub mod runtime;
 pub mod parser;
-pub mod semantic;
+pub mod semantic;\npub mod source_ownership;
 pub mod typecheck;
 
 pub use interpreter::{Interpreter, RuntimeError, Value};
