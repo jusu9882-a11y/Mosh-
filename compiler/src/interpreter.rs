@@ -1,4 +1,6 @@
 use crate::device::{DeviceRegistry, PermissionState};
+use crate::device_stream::LumaFrame;
+use std::sync::{Arc, Mutex};
 use crate::lexer::{Span, TokenKind};
 use crate::parser::{Expr, Program, Stmt};
 use crate::module_registry::ModuleRegistry;
@@ -137,6 +139,7 @@ pub struct Interpreter {
     import_stack: Rc<RefCell<Vec<PathBuf>>>,
     device_registry: DeviceRegistry,
     module_registry: ModuleRegistry,
+    camera_frame: Arc<Mutex<Option<LumaFrame>>>,
 }
 
 impl Interpreter {
@@ -150,6 +153,7 @@ impl Interpreter {
             import_stack: Rc::new(RefCell::new(Vec::new())),
             device_registry: DeviceRegistry::system_default(),
             module_registry: ModuleRegistry::new(),
+            camera_frame: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -159,8 +163,12 @@ impl Interpreter {
         interpreter
     }
 
-    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry }
+    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>) -> Self {
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
+    }
+
+    pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
+        *self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = frame;
     }
 
     pub fn set_source_path(&mut self, path: impl AsRef<Path>) {
@@ -215,7 +223,7 @@ impl Interpreter {
             &format!("{}: {error}", canonical.display()), span))?;
         self.import_stack.borrow_mut().push(canonical.clone());
         let module = Rc::new(RefCell::new(Interpreter::with_module_state(
-            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone())));
+            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.camera_frame.clone())));
         let execution = module.borrow_mut().execute(&program);
         self.import_stack.borrow_mut().pop();
         execution.map_err(|error| self.error(
@@ -456,7 +464,7 @@ impl Interpreter {
                         else { Err(self.error(&format!("std.{module} has no function '{name}'"), *span)) }
                     },
                     Value::DeviceModule(module) => {
-                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes"];
+                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "frame", "latest_frame", "capture", "pixel"];
                         if METHODS.contains(&name.as_str()) {
                             Ok(Value::DeviceFunction(module.clone(), name.clone()))
                         } else {
@@ -480,6 +488,29 @@ impl Interpreter {
     }
 
     fn call_device(&self, module: &str, method: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+        if module == "camera" && matches!(method, "frame" | "latest_frame" | "capture") {
+            if !args.is_empty() { return Err(self.error(&format!("device.camera.{method}() expects no arguments"), span)); }
+            let frame = self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+                .ok_or_else(|| self.error("no camera frame is available; attach and start the Android camera, then poll a frame first", span))?;
+            let mut values = HashMap::new();
+            values.insert("width".into(), Value::Integer(frame.width as i64));
+            values.insert("height".into(), Value::Integer(frame.height as i64));
+            values.insert("rotation_degrees".into(), Value::Integer(frame.rotation_degrees as i64));
+            values.insert("timestamp_ns".into(), Value::Integer(i64::try_from(frame.timestamp_ns).map_err(|_| self.error("camera timestamp exceeds Mosh integer range", span))?));
+            values.insert("row_stride".into(), Value::Integer(i64::try_from(frame.row_stride).map_err(|_| self.error("camera row stride exceeds Mosh integer range", span))?));
+            values.insert("pixel_stride".into(), Value::Integer(i64::try_from(frame.pixel_stride).map_err(|_| self.error("camera pixel stride exceeds Mosh integer range", span))?));
+            values.insert("luma".into(), Value::List(Rc::new(RefCell::new(frame.luma.into_iter().map(|byte| Value::Integer(byte as i64)).collect()))));
+            return Ok(Value::Dict(Rc::new(RefCell::new(values))));
+        }
+        if module == "camera" && method == "pixel" {
+            if args.len() != 2 { return Err(self.error("device.camera.pixel(x, y) expects exactly two integer arguments", span)); }
+            let (Value::Integer(x), Value::Integer(y)) = (&args[0], &args[1]) else { return Err(self.error("camera pixel coordinates must be integers", span)); };
+            let frame = self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+                .ok_or_else(|| self.error("no camera frame is available; attach and start the Android camera, then poll a frame first", span))?;
+            if *x < 0 || *y < 0 || *x >= frame.width as i64 || *y >= frame.height as i64 { return Err(self.error("camera pixel coordinates are outside the frame", span)); }
+            let offset = (*y as usize).checked_mul(frame.row_stride).and_then(|v| v.checked_add((*x as usize).checked_mul(frame.pixel_stride)?)).ok_or_else(|| self.error("camera pixel offset overflow", span))?;
+            return frame.luma.get(offset).copied().map(|value| Value::Integer(value as i64)).ok_or_else(|| self.error("camera pixel buffer is shorter than its declared layout", span));
+        }
         if !args.is_empty() {
             return Err(self.error(&format!("device.{module}.{method}() expects no arguments"), span));
         }
@@ -1611,7 +1642,7 @@ message
 
     #[test]
     fn device_namespace_rejects_unknown_methods_and_arguments() {
-        assert!(run("device.camera.capture()\n").unwrap_err().message.contains("no method"));
+        assert!(run("device.camera.unknown_method()\n").unwrap_err().message.contains("no method"));
         assert!(run("device.camera.is_supported(1)\n").unwrap_err().message.contains("expects no arguments"));
     }
 
