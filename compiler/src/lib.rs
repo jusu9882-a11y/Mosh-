@@ -5,6 +5,7 @@
 
 pub mod android_backend;
 pub mod device;
+pub mod device_stream;
 pub mod ffi;
 pub mod interpreter;
 pub mod jni_bridge;
