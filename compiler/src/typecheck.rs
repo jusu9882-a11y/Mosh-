@@ -4,15 +4,18 @@ use std::fmt;
 use crate::lexer::{Span, TokenKind};
 use crate::parser::{Expr, Program, Stmt, TypeExpr};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Type {
     Int,
     Float,
     Bool,
     String,
     List,
+    ListOf(Box<Type>),
     Dict,
+    DictOf(Box<Type>, Box<Type>),
     Tuple,
+    TupleOf(Vec<Type>),
     Unit,
     Unknown,
 }
@@ -35,17 +38,27 @@ impl Type {
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Int => "Int",
-            Self::Float => "Float",
-            Self::Bool => "Bool",
-            Self::String => "String",
-            Self::List => "List",
-            Self::Dict => "Dict",
-            Self::Tuple => "Tuple",
-            Self::Unit => "Unit",
-            Self::Unknown => "an unknown type",
-        })
+        match self {
+            Self::Int => f.write_str("Int"),
+            Self::Float => f.write_str("Float"),
+            Self::Bool => f.write_str("Bool"),
+            Self::String => f.write_str("String"),
+            Self::List => f.write_str("List"),
+            Self::ListOf(element) => write!(f, "List<{element}>"),
+            Self::Dict => f.write_str("Dict"),
+            Self::DictOf(key, value) => write!(f, "Dict<{key}, {value}>"),
+            Self::Tuple => f.write_str("Tuple"),
+            Self::TupleOf(elements) => {
+                f.write_str("Tuple<")?;
+                for (index, element) in elements.iter().enumerate() {
+                    if index > 0 { f.write_str(", ")?; }
+                    write!(f, "{element}")?;
+                }
+                f.write_str(">")
+            }
+            Self::Unit => f.write_str("Unit"),
+            Self::Unknown => f.write_str("an unknown type"),
+        }
     }
 }
 
@@ -72,7 +85,7 @@ struct FunctionType {
     result: Type,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Variable {
     ty: Type,
     mutable: bool,
@@ -150,6 +163,19 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
     }
 }
 
+fn type_compatible(actual: &Type, expected: &Type) -> bool {
+    if actual == &Type::Unknown || actual == expected { return true; }
+    match (actual, expected) {
+        (Type::ListOf(_), Type::List) | (Type::DictOf(_, _), Type::Dict) | (Type::TupleOf(_), Type::Tuple) => true,
+        (Type::ListOf(actual), Type::ListOf(expected)) => type_compatible(actual, expected),
+        (Type::DictOf(actual_key, actual_value), Type::DictOf(expected_key, expected_value)) =>
+            type_compatible(actual_key, expected_key) && type_compatible(actual_value, expected_value),
+        (Type::TupleOf(actual), Type::TupleOf(expected)) =>
+            actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, e)| type_compatible(a, e)),
+        _ => false,
+    }
+}
+
 impl Checker {
     fn push_scope(&mut self) {
         self.scopes.push(Scope::default());
@@ -166,18 +192,62 @@ impl Checker {
     }
 
     fn resolve_type(&mut self, syntax: &TypeExpr) -> Option<Type> {
-        match Type::from_name(&syntax.name) {
-            Some(ty) => Some(ty),
-            None => {
+        let (base, arguments) = match syntax.name.split_once('<') {
+            Some((base, rest)) => (base, Some(rest.strip_suffix('>').unwrap_or(rest))),
+            None => (syntax.name.as_str(), None),
+        };
+        let Some(ty) = Type::from_name(base) else {
+            self.error(
+                format!("unknown type '{}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit", base),
+                syntax.span,
+            );
+            return None;
+        };
+        let Some(argument_text) = arguments else {
+            return Some(ty);
+        };
+        let args = argument_text.split(',').collect::<Vec<_>>();
+        let expected_arity = match ty {
+            Type::List => Some(1),
+            Type::Dict => Some(2),
+            Type::Tuple => None,
+            _ => Some(0),
+        };
+        if let Some(expected) = expected_arity {
+            if args.len() != expected {
                 self.error(
-                    format!(
-                        "unknown type '{}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit",
-                        syntax.name
-                    ),
+                    format!("type '{base}' expects {expected} type argument(s), found {}", args.len()),
                     syntax.span,
                 );
-                None
+                return None;
             }
+        } else if args.is_empty() {
+            self.error("Tuple requires at least one element type argument", syntax.span);
+            return None;
+        }
+        let mut resolved = Vec::with_capacity(args.len());
+        for argument in &args {
+            let Some(argument_type) = Type::from_name(argument) else {
+                self.error(
+                    format!("unsupported or unknown generic type argument '{argument}'; nested collection types are not supported yet"),
+                    syntax.span,
+                );
+                return None;
+            };
+            if matches!(argument_type, Type::List | Type::Dict | Type::Tuple) {
+                self.error(
+                    format!("unsupported or unknown generic type argument '{argument}'; nested collection types are not supported yet"),
+                    syntax.span,
+                );
+                return None;
+            }
+            resolved.push(argument_type);
+        }
+        match ty {
+            Type::List => Some(Type::ListOf(Box::new(resolved.remove(0)))),
+            Type::Dict => Some(Type::DictOf(Box::new(resolved.remove(0)), Box::new(resolved.remove(0)))),
+            Type::Tuple => Some(Type::TupleOf(resolved)),
+            other => Some(other),
         }
     }
 
@@ -185,7 +255,7 @@ impl Checker {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.variables.get(name).copied())
+            .find_map(|scope| scope.variables.get(name).cloned())
     }
 
     fn define(&mut self, name: &str, variable: Variable, span: Span) {
@@ -207,7 +277,7 @@ impl Checker {
     }
 
     fn expect_type(&mut self, actual: Type, expected: Type, span: Span, context: &str) {
-        if actual != Type::Unknown && actual != expected {
+        if !type_compatible(&actual, &expected) {
             self.error(
                 format!("{context}: expected {expected}, found {actual}"),
                 span,
@@ -233,11 +303,11 @@ impl Checker {
                     .unwrap_or(Type::Unit);
                 let signature = self.functions.get(name).cloned();
                 self.push_scope();
-                self.return_types.push(result);
+                self.return_types.push(result.clone());
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
                         if let Some(sig) = &signature {
-                            if sig.parameters.get(index).copied() != Some(ty) {
+                            if sig.parameters.get(index).cloned() != Some(ty.clone()) {
                                 self.error(
                                     format!(
                                         "internal signature mismatch for parameter '{}'",
@@ -280,7 +350,7 @@ impl Checker {
                     (Some(expected), Some(actual)) => {
                         self.expect_type(
                             actual,
-                            expected,
+                            expected.clone(),
                             value.as_ref().map(expr_span).unwrap_or(*span),
                             "initializer type mismatch",
                         );
@@ -304,7 +374,7 @@ impl Checker {
                     .as_ref()
                     .map(|expr| self.expression(expr))
                     .unwrap_or(Type::Unit);
-                if let Some(expected) = self.return_types.last().copied() {
+                if let Some(expected) = self.return_types.last().cloned() {
                     self.expect_type(actual, expected, *span, "return type mismatch");
                 }
             }
@@ -353,17 +423,29 @@ impl Checker {
                 span,
             } => {
                 let iterable_type = self.expression(iterable);
-                if !matches!(iterable_type, Type::List | Type::Tuple | Type::Dict | Type::String | Type::Unknown) {
-                    self.error(
-                        format!("for loop requires a List, Tuple, Dict, or String iterable, found {iterable_type}"),
-                        expr_span(iterable),
-                    );
-                }
+                let loop_type = match iterable_type {
+                    Type::ListOf(element) => *element,
+                    Type::DictOf(key, _) => *key,
+                    Type::TupleOf(elements) => {
+                        if let Some(first) = elements.first() {
+                            if elements.iter().all(|element| element == first) { first.clone() } else { Type::Unknown }
+                        } else { Type::Unknown }
+                    }
+                    Type::String => Type::String,
+                    Type::List | Type::Tuple | Type::Dict | Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(
+                            format!("for loop requires a List, Tuple, Dict, or String iterable, found {other}"),
+                            expr_span(iterable),
+                        );
+                        Type::Unknown
+                    }
+                };
                 self.push_scope();
                 self.define(
                     name,
                     Variable {
-                        ty: Type::Unknown,
+                        ty: loop_type,
                         mutable: false,
                     },
                     *span,
@@ -401,8 +483,33 @@ impl Checker {
                         }
                         None => {}
                     }
+                } else if let Expr::Index { object, index, span: index_span } = target {
+                    let object_type = self.expression(object);
+                    let index_type = self.expression(index);
+                    match object_type {
+                        Type::ListOf(element_type) => {
+                            self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                            self.expect_type(actual, *element_type, *span, "list element assignment type mismatch");
+                        }
+                        Type::DictOf(key_type, value_type) => {
+                            self.expect_type(index_type, *key_type, expr_span(index), "dictionary key type mismatch");
+                            self.expect_type(actual, *value_type, *span, "dictionary value assignment type mismatch");
+                        }
+                        Type::TupleOf(elements) => {
+                            self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                            if let Expr::Integer { value, .. } = index.as_ref() {
+                                if let Some(expected) = value.parse::<usize>().ok().and_then(|position| elements.get(position)) {
+                                    self.expect_type(actual, expected.clone(), *index_span, "tuple element assignment type mismatch");
+                                }
+                            }
+                        }
+                        Type::List | Type::Tuple => {
+                            self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                        }
+                        Type::Dict => {}
+                        other => self.error(format!("cannot assign through an index on {other}"), *index_span),
+                    }
                 } else {
-                    // Member/index assignment needs compound types and is deferred.
                     let _ = self.expression(target);
                 }
             }
@@ -431,14 +538,14 @@ impl Checker {
                 for element in elements {
                     let actual = self.expression(element);
                     if actual != Type::Unknown {
-                        if let Some(expected) = element_type {
-                            if expected != actual {
+                        if let Some(expected) = &element_type {
+                            if !type_compatible(&actual, expected) || !type_compatible(expected, &actual) {
                                 self.error(format!("list elements must have one consistent type, found {expected} and {actual}"), expr_span(element));
                             }
                         } else { element_type = Some(actual); }
                     }
                 }
-                Type::List
+                Type::ListOf(Box::new(element_type.unwrap_or(Type::Unknown)))
             }
             Expr::Dict { entries, .. } => {
                 let mut key_type = None;
@@ -447,25 +554,27 @@ impl Checker {
                     let actual_key = self.expression(key);
                     let actual_value = self.expression(value);
                     if actual_key != Type::Unknown {
-                        if let Some(expected) = key_type {
-                            if expected != actual_key {
+                        if let Some(expected) = &key_type {
+                            if !type_compatible(&actual_key, expected) || !type_compatible(expected, &actual_key) {
                                 self.error(format!("dictionary keys must have one consistent type, found {expected} and {actual_key}"), expr_span(key));
                             }
                         } else { key_type = Some(actual_key); }
                     }
                     if actual_value != Type::Unknown {
-                        if let Some(expected) = value_type {
-                            if expected != actual_value {
+                        if let Some(expected) = &value_type {
+                            if !type_compatible(&actual_value, expected) || !type_compatible(expected, &actual_value) {
                                 self.error(format!("dictionary values must have one consistent type, found {expected} and {actual_value}"), expr_span(value));
                             }
                         } else { value_type = Some(actual_value); }
                     }
                 }
-                Type::Dict
+                Type::DictOf(
+                    Box::new(key_type.unwrap_or(Type::Unknown)),
+                    Box::new(value_type.unwrap_or(Type::Unknown)),
+                )
             }
             Expr::Tuple { elements, .. } => {
-                for element in elements { self.expression(element); }
-                Type::Tuple
+                Type::TupleOf(elements.iter().map(|element| self.expression(element)).collect())
             }
             Expr::Identifier { name, .. } => match self.lookup(name) {
                 Some(variable) => variable.ty,
@@ -479,7 +588,7 @@ impl Checker {
                 let operand_type = self.expression(operand);
                 match operator {
                     TokenKind::Minus
-                        if matches!(operand_type, Type::Int | Type::Float | Type::Unknown) =>
+                        if matches!(&operand_type, Type::Int | Type::Float | Type::Unknown) =>
                     {
                         operand_type
                     }
@@ -526,14 +635,43 @@ impl Checker {
                 } = callee.as_ref()
                 {
                     if matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir") {
-                        for argument in arguments { self.expression(argument); }
+                        let argument_types = arguments.iter().map(|argument| self.expression(argument)).collect::<Vec<_>>();
                         return match name.as_str() {
+                            "push" => {
+                                if let (Some(collection), Some(value)) = (argument_types.first(), argument_types.get(1)) {
+                                    match collection {
+                                        Type::ListOf(element) => self.expect_type(value.clone(), *element.clone(), *span, "push() value type mismatch"),
+                                        Type::List => {},
+                                        other => self.error(format!("push() expects a List, found {other}"), *span),
+                                    }
+                                }
+                                Type::Unit
+                            }
+                            "pop" => match argument_types.first() {
+                                Some(Type::ListOf(element)) => *element.clone(),
+                                Some(Type::List) => Type::Unknown,
+                                Some(other) => { self.error(format!("pop() expects a List, found {other}"), *span); Type::Unknown }
+                                None => Type::Unknown,
+                            },
+                            "keys" => match argument_types.first() {
+                                Some(Type::DictOf(_, _)) | Some(Type::Dict) => Type::ListOf(Box::new(Type::String)),
+                                Some(other) => { self.error(format!("keys() expects a Dict, found {other}"), *span); Type::Unknown }
+                                None => Type::Unknown,
+                            },
+                            "remove" => match argument_types.first() {
+                                Some(Type::DictOf(_, value)) => { if let Some(key) = argument_types.get(1) { self.expect_type(key.clone(), Type::String, *span, "remove() key type mismatch"); } *value.clone() }
+                                Some(Type::Dict) => Type::Unknown,
+                                Some(other) => { self.error(format!("remove() expects a Dict, found {other}"), *span); Type::Unknown }
+                                None => Type::Unknown,
+                            },
+                            "has_key" => {
+                                if let Some(key) = argument_types.get(1) { self.expect_type(key.clone(), Type::String, *span, "has_key() key type mismatch"); }
+                                Type::Bool
+                            }
                             "len" => Type::Int,
                             "input" | "read_text" => Type::String,
-                            "print" | "push" | "write_text" | "append_text" | "create_dir" => Type::Unit,
-                            "pop" | "remove" => Type::Unknown,
-                            "keys" => Type::Unknown,
-                            "has_key" | "contains" | "starts_with" | "ends_with" | "file_exists" => Type::Bool,
+                            "print" | "write_text" | "append_text" | "create_dir" => Type::Unit,
+                            "contains" | "starts_with" | "ends_with" | "file_exists" => Type::Bool,
                             _ => Type::Unknown,
                         };
                     }
@@ -550,7 +688,7 @@ impl Checker {
                         }
                         for (index, argument) in arguments.iter().enumerate() {
                             let actual = self.expression(argument);
-                            if let Some(expected) = signature.parameters.get(index).copied() {
+                            if let Some(expected) = signature.parameters.get(index).cloned() {
                                 self.expect_type(
                                     actual,
                                     expected,
@@ -603,15 +741,35 @@ impl Checker {
                 let object_type = self.expression(object);
                 let index_type = self.expression(index);
                 match object_type {
-                    Type::List | Type::Tuple => {
+                    Type::List => {
                         self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
                         Type::Unknown
+                    }
+                    Type::ListOf(element) => {
+                        self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                        *element
+                    }
+                    Type::Tuple => {
+                        self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                        Type::Unknown
+                    }
+                    Type::TupleOf(elements) => {
+                        self.expect_type(index_type.clone(), Type::Int, expr_span(index), "sequence index");
+                        if let Expr::Integer { value, .. } = index.as_ref() {
+                            value.parse::<usize>().ok().and_then(|position| elements.get(position).cloned()).unwrap_or(Type::Unknown)
+                        } else if let Some(first) = elements.first() {
+                            if elements.iter().all(|element| element == first) { first.clone() } else { Type::Unknown }
+                        } else { Type::Unknown }
                     }
                     Type::Dict => {
                         if !matches!(index_type, Type::Int | Type::String | Type::Unknown) {
                             self.error(format!("dictionary index must be Int or String, found {index_type}"), expr_span(index));
                         }
                         Type::Unknown
+                    }
+                    Type::DictOf(key, value) => {
+                        self.expect_type(index_type, *key, expr_span(index), "dictionary key type mismatch");
+                        *value
                     }
                     Type::String => {
                         self.expect_type(index_type, Type::Int, expr_span(index), "string index");
@@ -637,7 +795,7 @@ impl Checker {
             | TokenKind::Star
             | TokenKind::Slash
             | TokenKind::Percent => {
-                if lhs == rhs && matches!(lhs, Type::Int | Type::Float) {
+                if lhs == rhs && matches!(&lhs, Type::Int | Type::Float) {
                     lhs
                 } else {
                     self.error(format!("arithmetic operator requires matching numeric types, found {lhs} and {rhs}"), span);
@@ -873,6 +1031,60 @@ mod tests {
         assert!(index_errors.iter().any(|e| e.message.contains("sequence index")));
         let loop_errors = checked("for item in 42:\n    print(item)\n").unwrap_err();
         assert!(loop_errors.iter().any(|e| e.message.contains("for loop requires")));
+    }
+
+    #[test]
+    fn validates_parameterized_collection_literal_annotations() {
+        assert!(checked("let values: List<Int> = [1, 2, 3]\n").is_ok());
+        assert!(checked("let mapping: Dict<String, Int> = {\"a\": 1}\n").is_ok());
+        assert!(checked("let pair: Tuple<Int, String> = (1, \"x\")\n").is_ok());
+
+        let list_error = checked("let values: List<Int> = [1, \"two\"]\n").unwrap_err();
+        assert!(list_error.iter().any(|e| e.message.contains("list elements must have one consistent type")));
+        let dict_error = checked("let values: Dict<String, Int> = {\"a\": \"wrong\"}\n").unwrap_err();
+        assert!(dict_error.iter().any(|e| e.message.contains("initializer type mismatch")));
+        let tuple_error = checked("let pair: Tuple<Int, String> = (1, 2)\n").unwrap_err();
+        assert!(tuple_error.iter().any(|e| e.message.contains("initializer type mismatch")));
+    }
+
+    #[test]
+    fn rejects_invalid_generic_collection_arities_and_nested_arguments() {
+        assert!(checked("let values: Dict<String> = {}\n").unwrap_err().iter().any(|e| e.message.contains("expects 2 type argument")));
+        assert!(checked("let values: List<List> = []\n").unwrap_err().iter().any(|e| e.message.contains("nested collection types")));
+    }
+
+    #[test]
+    fn propagates_generic_types_through_variables_functions_and_indexing() {
+        assert!(checked(
+            "let values: List<Int> = [1, 2]\nlet first: Int = values[0]\nfunction head(items: List<String>) -> String:\n    return items[0]\nlet word: String = head([\"mosh\"])\nfunction make() -> List<Int>:\n    return [3, 4]\nlet generated: Int = make()[1]\n"
+        ).is_ok());
+        assert!(checked(
+            "let mapping: Dict<String, Int> = {\"answer\": 42}\nlet answer: Int = mapping[\"answer\"]\nlet pair: Tuple<Int, String> = (7, \"seven\")\nlet word: String = pair[1]\n"
+        ).is_ok());
+        let wrong_index = checked("let values: List<Int> = [1]\nlet text: String = values[0]\n").unwrap_err();
+        assert!(wrong_index.iter().any(|e| e.message.contains("initializer type mismatch")));
+        let wrong_argument = checked("function head(items: List<Int>) -> Int:\n    return items[0]\nlet result = head([\"wrong\"])\n").unwrap_err();
+        assert!(wrong_argument.iter().any(|e| e.message.contains("argument 1")));
+        let wrong_return = checked("function make() -> List<Int>:\n    return [\"wrong\"]\n").unwrap_err();
+        assert!(wrong_return.iter().any(|e| e.message.contains("return type mismatch")));
+    }
+
+    #[test]
+    fn validates_parameterized_collection_index_assignments() {
+        assert!(checked("mut values: List<Int> = [1]\nvalues[0] = 2\n").is_ok());
+        let list_error = checked("mut values: List<Int> = [1]\nvalues[0] = \"bad\"\n").unwrap_err();
+        assert!(list_error.iter().any(|e| e.message.contains("list element assignment type mismatch")));
+        let dict_error = checked("mut values: Dict<String, Int> = {\"a\": 1}\nvalues[\"a\"] = \"bad\"\n").unwrap_err();
+        assert!(dict_error.iter().any(|e| e.message.contains("dictionary value assignment type mismatch")));
+    }
+
+    #[test]
+    fn propagates_generic_types_through_collection_builtins_and_loops() {
+        assert!(checked(
+            "mut values: List<Int> = [1]\npush(values, 2)\nlet last: Int = pop(values)\nfor item in values:\n    let checked_item: Int = item\nlet mapping: Dict<String, Int> = {\"a\": 1}\nlet all_keys: List<String> = keys(mapping)\nlet removed: Int = remove(mapping, \"a\")\n"
+        ).is_ok());
+        let bad_push = checked("mut values: List<Int> = [1]\npush(values, \"bad\")\n").unwrap_err();
+        assert!(bad_push.iter().any(|e| e.message.contains("push() value type mismatch")));
     }
 
     #[test]

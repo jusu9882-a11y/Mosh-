@@ -491,10 +491,21 @@ impl<'a> Parser<'a> {
             return Err(self.error("expected a type name"));
         }
         let token = self.advance().clone();
-        Ok(TypeExpr {
-            name: token.lexeme,
-            span: token.span,
-        })
+        let mut name = token.lexeme;
+        let mut span = token.span;
+        if self.take(&TokenKind::Less) {
+            let mut arguments = Vec::new();
+            loop {
+                arguments.push(self.type_expr()?.name);
+                if !self.take(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            let close = self.expect(TokenKind::Greater, "expected '>' after type arguments")?.span;
+            name = format!("{}<{}>", name, arguments.join(","));
+            span = join(span, close);
+        }
+        Ok(TypeExpr { name, span })
     }
 
     fn expression(&mut self, min_prec: u8) -> Result<Expr, ParseError> {

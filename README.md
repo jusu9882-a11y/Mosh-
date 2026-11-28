@@ -157,6 +157,26 @@ See 'docs/HOST_INTEGRATION.md' for the ownership rules and ABI contract.
 - `mosh parse file.mosh` — inspect the parsed syntax tree.
 - `mosh --version` — print the interpreter version.
 
+## Static collection type checking
+
+The `mosh check` command performs static checks for collection annotations and element types. Parameterized annotations include:
+
+```mosh
+let scores: List<Int> = [10, 20, 30]
+let ages: Dict<String, Int> = {"Ada": 36}
+let person: Tuple<String, Int> = ("Ada", 36)
+
+let first_score: Int = scores[0]
+let person_name: String = person[0]
+
+function first(items: List<String>) -> String:
+    return items[0]
+```
+
+The checker preserves these types through variable bindings, function parameters and returns, indexing, iteration, and supported collection built-ins such as `push()`, `pop()`, `keys()`, and `remove()`. It reports incompatible literal elements, function arguments/returns, indexed assignments, and built-in collection values.
+
+Current limits: generic arguments must be primitive types (`Int`, `Float`, `Bool`, or `String`); nested generic collections are not supported yet. Legacy unparameterized `List`, `Dict`, and `Tuple` annotations remain accepted for compatibility. These are static diagnostics; the runtime collection representation remains the existing list/dictionary/tuple value model.
+
 ## Example
 
 ```mosh
