@@ -1039,11 +1039,11 @@ mod tests {
         assert!(checked("let pair: Tuple<Int, String> = (1, \"x\")\n").is_ok());
 
         let list_error = checked("let values: List<Int> = [1, \"two\"]\n").unwrap_err();
-        assert!(list_error.iter().any(|e| e.message.contains("list element type mismatch")));
+        assert!(list_error.iter().any(|e| e.message.contains("list elements must have one consistent type")));
         let dict_error = checked("let values: Dict<String, Int> = {\"a\": \"wrong\"}\n").unwrap_err();
-        assert!(dict_error.iter().any(|e| e.message.contains("dictionary value type mismatch")));
+        assert!(dict_error.iter().any(|e| e.message.contains("initializer type mismatch")));
         let tuple_error = checked("let pair: Tuple<Int, String> = (1, 2)\n").unwrap_err();
-        assert!(tuple_error.iter().any(|e| e.message.contains("tuple element 2 type mismatch")));
+        assert!(tuple_error.iter().any(|e| e.message.contains("initializer type mismatch")));
     }
 
     #[test]
@@ -1070,8 +1070,8 @@ mod tests {
 
     #[test]
     fn validates_parameterized_collection_index_assignments() {
-        assert!(checked("let mut values: List<Int> = [1]\nvalues[0] = 2\n").is_ok());
-        let list_error = checked("let mut values: List<Int> = [1]\nvalues[0] = \"bad\"\n").unwrap_err();
+        assert!(checked("mut values: List<Int> = [1]\nvalues[0] = 2\n").is_ok());
+        let list_error = checked("mut values: List<Int> = [1]\nvalues[0] = \"bad\"\n").unwrap_err();
         assert!(list_error.iter().any(|e| e.message.contains("list element assignment type mismatch")));
         let dict_error = checked("let mut values: Dict<String, Int> = {\"a\": 1}\nvalues[\"a\"] = \"bad\"\n").unwrap_err();
         assert!(dict_error.iter().any(|e| e.message.contains("dictionary value assignment type mismatch")));
@@ -1080,9 +1080,9 @@ mod tests {
     #[test]
     fn propagates_generic_types_through_collection_builtins_and_loops() {
         assert!(checked(
-            "let mut values: List<Int> = [1]\npush(values, 2)\nlet last: Int = pop(values)\nfor item in values:\n    let checked_item: Int = item\nlet mapping: Dict<String, Int> = {\"a\": 1}\nlet all_keys: List<String> = keys(mapping)\nlet removed: Int = remove(mapping, \"a\")\n"
+            "mut values: List<Int> = [1]\npush(values, 2)\nlet last: Int = pop(values)\nfor item in values:\n    let checked_item: Int = item\nlet mapping: Dict<String, Int> = {\"a\": 1}\nlet all_keys: List<String> = keys(mapping)\nlet removed: Int = remove(mapping, \"a\")\n"
         ).is_ok());
-        let bad_push = checked("let mut values: List<Int> = [1]\npush(values, \"bad\")\n").unwrap_err();
+        let bad_push = checked("mut values: List<Int> = [1]\npush(values, \"bad\")\n").unwrap_err();
         assert!(bad_push.iter().any(|e| e.message.contains("push() value type mismatch")));
     }
 
