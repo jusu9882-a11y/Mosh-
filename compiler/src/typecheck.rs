@@ -307,7 +307,7 @@ impl Checker {
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
                         if let Some(sig) = &signature {
-                            if sig.parameters.get(index).cloned() != Some(ty) {
+                            if sig.parameters.get(index).cloned() != Some(ty.clone()) {
                                 self.error(
                                     format!(
                                         "internal signature mismatch for parameter '{}'",
