@@ -147,9 +147,15 @@ impl Analyzer {
             Stmt::Function { params, body, .. } => {
                 self.scopes.push(HashMap::new());
                 for parameter in params {
-                    let kind = match parameter.ty.name.as_str() {
-                        "String" | "List" | "Dict" | "Tuple" => ValueKind::Owned,
-                        _ => ValueKind::Copy,
+                    let parameter_type = parameter.ty.name.as_str();
+                    let kind = if matches!(parameter_type, "String" | "List" | "Dict" | "Tuple")
+                        || parameter_type.starts_with("List<")
+                        || parameter_type.starts_with("Dict<")
+                        || parameter_type.starts_with("Tuple<")
+                    {
+                        ValueKind::Owned
+                    } else {
+                        ValueKind::Copy
                     };
                     self.scopes.last_mut().unwrap().insert(parameter.name.clone(), kind);
                 }
