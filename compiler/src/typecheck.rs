@@ -1014,6 +1014,7 @@ mod tests {
 
     #[test]
     fn infers_collection_kinds_and_accepts_valid_indices() {
+        assert!(checked("let values: List = [1, 2, 3]\\nlet mapping: Dict = {\\\"a\\\": 1}\\nlet pair: Tuple = (1, \\\"x\\\")\\nlet first = values[0]\\nlet item = mapping[\\\"a\\\"]\\nlet letter = \\\"mosh\\\"[1]\\n").is_ok());
     }
 
     #[test]
