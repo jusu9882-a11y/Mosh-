@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::lexer::{Span, TokenKind};
@@ -102,6 +102,7 @@ struct Checker {
     functions: HashMap<String, FunctionType>,
     errors: Vec<TypeError>,
     return_types: Vec<Type>,
+    import_aliases: HashSet<String>,
 }
 
 pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
@@ -377,8 +378,10 @@ impl Checker {
 
     fn statement(&mut self, statement: &Stmt) {
         match statement {
-            Stmt::Import { span, .. } => {
-                self.error("module imports are supported by the interpreter but not yet by the static checker", *span);
+            Stmt::Import { alias, span, .. } => {
+                if !self.import_aliases.insert(alias.clone()) {
+                    self.error(format!("duplicate import alias '{alias}'"), *span);
+                }
             }
             Stmt::Function {
                 name,
@@ -946,6 +949,9 @@ impl Checker {
                         }
                         Type::Unknown
                     }
+                } else if is_import_member_expression(callee, &self.import_aliases) {
+                    for argument in arguments { self.expression(argument); }
+                    Type::Unknown
                 } else if is_device_expression(callee) {
                     if !arguments.is_empty() {
                         self.error("device namespace methods do not accept arguments", *span);
@@ -968,7 +974,7 @@ impl Checker {
             }
             Expr::Member { object, span, .. } => {
                 self.expression(object);
-                if is_device_expression(object) {
+                if is_device_expression(object) || is_import_alias_expression(object, &self.import_aliases) {
                     Type::Unknown
                 } else {
                     self.error("member access requires compound types, which are not in the initial type checker", *span);
@@ -1106,6 +1112,14 @@ fn statement_guarantees_return(statement: &Stmt) -> bool {
         } => block_guarantees_return(then_body) && block_guarantees_return(else_body),
         _ => false,
     }
+}
+
+fn is_import_alias_expression(expression: &Expr, aliases: &HashSet<String>) -> bool {
+    matches!(expression, Expr::Identifier { name, .. } if aliases.contains(name))
+}
+
+fn is_import_member_expression(expression: &Expr, aliases: &HashSet<String>) -> bool {
+    matches!(expression, Expr::Member { object, .. } if is_import_alias_expression(object, aliases))
 }
 
 fn is_device_expression(expression: &Expr) -> bool {
@@ -1445,4 +1459,22 @@ let result = remove(mapping, 1)
     fn allows_print_as_the_provisional_polymorphic_builtin() {
         assert!(checked("print(1, \"hello\", true)\n").is_ok());
     }
+    #[test]
+    fn imported_module_members_are_deferred_to_runtime() {
+        assert!(checked(r#"import "./math.mosh" as math
+function main():
+    let answer = math.add(2, 3)
+"#).is_ok());
+    }
+
+    #[test]
+    fn imported_module_values_can_be_passed_to_functions() {
+        assert!(checked(r#"import "./data.mosh" as data
+function consume(value: Int):
+    print(value)
+function main():
+    consume(data.answer)
+"#).is_ok());
+    }
+
 }
