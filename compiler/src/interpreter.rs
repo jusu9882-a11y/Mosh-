@@ -1642,7 +1642,7 @@ message
 
     #[test]
     fn device_namespace_rejects_unknown_methods_and_arguments() {
-        assert!(run("device.camera.capture()\n").unwrap_err().message.contains("no method"));
+        assert!(run("device.camera.unknown_method()\n").unwrap_err().message.contains("no method"));
         assert!(run("device.camera.is_supported(1)\n").unwrap_err().message.contains("expects no arguments"));
     }
 
