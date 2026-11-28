@@ -194,6 +194,23 @@ mod tests {
     use std::ffi::CString;
 
     #[test]
+    fn native_camera_frame_submission_validates_and_replaces_owned_snapshot() {
+        let runtime = mosh_runtime_new();
+        let first = [10u8, 20, 30, 40];
+        // SAFETY: runtime is live and first remains readable for this call.
+        assert!(unsafe { mosh_runtime_submit_camera_frame(runtime, 2, 2, 90, 123, 2, 1, first.as_ptr(), first.len()) });
+        let snapshot = latest_camera_frame(unsafe { &*runtime }).unwrap();
+        assert_eq!(snapshot.width, 2);
+        assert_eq!(snapshot.rotation_degrees, 90);
+        assert_eq!(snapshot.luma, first);
+        // Invalid frame layout must not replace the last valid frame.
+        // SAFETY: runtime is live and first remains readable for this call.
+        assert!(!unsafe { mosh_runtime_submit_camera_frame(runtime, 2, 2, 45, 124, 2, 1, first.as_ptr(), first.len()) });
+        assert_eq!(latest_camera_frame(unsafe { &*runtime }).unwrap().timestamp_ns, 123);
+        // SAFETY: runtime is freed exactly once.
+        unsafe { mosh_runtime_free(runtime) };
+    }
+    #[test]
     fn c_abi_creates_evaluates_and_frees_a_runtime() {
         let runtime = mosh_runtime_new();
         assert!(!runtime.is_null());
