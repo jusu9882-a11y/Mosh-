@@ -913,8 +913,24 @@ impl Checker {
                                 Type::ListOf(Box::new(Type::Int))
                             }
                             "sum" => { arity(self, 1); Type::Unknown }
-                            "sqrt" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::Float, *span, "sqrt() argument must be numeric"); } Type::Float }
-                            "pow" => { arity(self, 2); for actual in &argument_types { self.expect_type(actual.clone(), Type::Float, *span, "pow() arguments must be numeric"); } Type::Float }
+                            "sqrt" => {
+                                arity(self, 1);
+                                if let Some(actual) = argument_types.first() {
+                                    if !matches!(actual, Type::Int | Type::Float | Type::Unknown) {
+                                        self.error(format!("sqrt() argument must be numeric, found {actual}"), *span);
+                                    }
+                                }
+                                Type::Float
+                            }
+                            "pow" => {
+                                arity(self, 2);
+                                for actual in &argument_types {
+                                    if !matches!(actual, Type::Int | Type::Float | Type::Unknown) {
+                                        self.error(format!("pow() arguments must be numeric, found {actual}"), *span);
+                                    }
+                                }
+                                Type::Float
+                            }
                             "min" | "max" => { if arguments.is_empty() { self.error(format!("{name}() expects at least one argument",), *span); } Type::Unknown }
                             "round" | "int" => { arity(self, 1); Type::Int }
                             "type" => { arity(self, 1); Type::String }
