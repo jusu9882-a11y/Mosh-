@@ -706,7 +706,7 @@ impl Checker {
                     {
                         Type::Bool
                     }
-                    TokenKind::Ampersand => operand_type.clone(),
+                    TokenKind::Ampersand | TokenKind::Mut => operand_type.clone(),
                     TokenKind::Minus => {
                         self.error(
                             format!("unary '-' requires a numeric operand, found {operand_type}"),
