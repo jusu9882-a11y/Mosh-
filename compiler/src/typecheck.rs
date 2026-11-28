@@ -1026,25 +1026,25 @@ mod tests {
     #[test]
     fn propagates_generic_types_through_variables_functions_and_indexing() {
         assert!(checked(
-            "let values: List<Int> = [1, 2]\\nlet first: Int = values[0]\\nfunction head(items: List<String>) -> String:\\n    return items[0]\\nlet word: String = head([\\\"mosh\\\"])\\nfunction make() -> List<Int>:\\n    return [3, 4]\\nlet generated: Int = make()[1]\\n"
+            "let values: List<Int> = [1, 2]\nlet first: Int = values[0]\nfunction head(items: List<String>) -> String:\n    return items[0]\nlet word: String = head([\"mosh\"])\nfunction make() -> List<Int>:\n    return [3, 4]\nlet generated: Int = make()[1]\n"
         ).is_ok());
         assert!(checked(
-            "let mapping: Dict<String, Int> = {\\\"answer\\\": 42}\\nlet answer: Int = mapping[\\\"answer\\\"]\\nlet pair: Tuple<Int, String> = (7, \\\"seven\\\")\\nlet word: String = pair[1]\\n"
+            "let mapping: Dict<String, Int> = {\"answer\": 42}\nlet answer: Int = mapping[\"answer\"]\nlet pair: Tuple<Int, String> = (7, \"seven\")\nlet word: String = pair[1]\n"
         ).is_ok());
-        let wrong_index = checked("let values: List<Int> = [1]\\nlet text: String = values[0]\\n").unwrap_err();
+        let wrong_index = checked("let values: List<Int> = [1]\nlet text: String = values[0]\n").unwrap_err();
         assert!(wrong_index.iter().any(|e| e.message.contains("initializer type mismatch")));
-        let wrong_argument = checked("function head(items: List<Int>) -> Int:\\n    return items[0]\\nlet result = head([\\\"wrong\\\"])\\n").unwrap_err();
+        let wrong_argument = checked("function head(items: List<Int>) -> Int:\n    return items[0]\nlet result = head([\"wrong\"])\n").unwrap_err();
         assert!(wrong_argument.iter().any(|e| e.message.contains("argument 1")));
-        let wrong_return = checked("function make() -> List<Int>:\\n    return [\\\"wrong\\\"]\\n").unwrap_err();
+        let wrong_return = checked("function make() -> List<Int>:\n    return [\"wrong\"]\n").unwrap_err();
         assert!(wrong_return.iter().any(|e| e.message.contains("return type mismatch")));
     }
 
     #[test]
     fn validates_parameterized_collection_index_assignments() {
-        assert!(checked("let mut values: List<Int> = [1]\\nvalues[0] = 2\\n").is_ok());
-        let list_error = checked("let mut values: List<Int> = [1]\\nvalues[0] = \\\"bad\\\"\\n").unwrap_err();
+        assert!(checked("let mut values: List<Int> = [1]\nvalues[0] = 2\n").is_ok());
+        let list_error = checked("let mut values: List<Int> = [1]\nvalues[0] = \"bad\"\n").unwrap_err();
         assert!(list_error.iter().any(|e| e.message.contains("list element assignment type mismatch")));
-        let dict_error = checked("let mut values: Dict<String, Int> = {\\\"a\\\": 1}\\nvalues[\\\"a\\\"] = \\\"bad\\\"\\n").unwrap_err();
+        let dict_error = checked("let mut values: Dict<String, Int> = {\"a\": 1}\nvalues[\"a\"] = \"bad\"\n").unwrap_err();
         assert!(dict_error.iter().any(|e| e.message.contains("dictionary value assignment type mismatch")));
     }
 
