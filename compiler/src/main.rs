@@ -56,6 +56,14 @@ fn run_file(path: &str) -> ExitCode {
     }
     let source = match read_source(path) { Ok(s) => s, Err(code) => return code };
     let Some(program) = parse_source(path, &source) else { return ExitCode::from(1); };
+    if let Err(errors) = semantic::analyze(&program) {
+        for error in errors { eprintln!("mosh: {path}: {error}"); }
+        return ExitCode::from(1);
+    }
+    if let Err(errors) = typecheck::check(&program) {
+        for error in errors { eprintln!("mosh: {path}: {error}"); }
+        return ExitCode::from(1);
+    }
     let mut interpreter = interpreter::Interpreter::new();
     interpreter.set_source_path(path);
     match interpreter.execute(&program) {
