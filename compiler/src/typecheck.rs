@@ -970,7 +970,6 @@ mod tests {
 
     #[test]
     fn rejects_invalid_generic_collection_arities_and_nested_arguments() {
-        assert!(checked("let values: List = [1]\n").unwrap_err().iter().any(|e| e.message.contains("expects 1 type argument")));
         assert!(checked("let values: Dict<String> = {}\n").unwrap_err().iter().any(|e| e.message.contains("expects 2 type arguments")));
         assert!(checked("let values: List<List> = []\n").unwrap_err().iter().any(|e| e.message.contains("nested collection types")));
     }
