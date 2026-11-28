@@ -10,6 +10,9 @@ enum Type {
     Float,
     Bool,
     String,
+    List,
+    Dict,
+    Tuple,
     Unit,
     Unknown,
 }
@@ -21,6 +24,9 @@ impl Type {
             "Float" => Some(Self::Float),
             "Bool" => Some(Self::Bool),
             "String" => Some(Self::String),
+            "List" => Some(Self::List),
+            "Dict" => Some(Self::Dict),
+            "Tuple" => Some(Self::Tuple),
             "Unit" => Some(Self::Unit),
             _ => None,
         }
@@ -34,6 +40,9 @@ impl fmt::Display for Type {
             Self::Float => "Float",
             Self::Bool => "Bool",
             Self::String => "String",
+            Self::List => "List",
+            Self::Dict => "Dict",
+            Self::Tuple => "Tuple",
             Self::Unit => "Unit",
             Self::Unknown => "an unknown type",
         })
@@ -162,7 +171,7 @@ impl Checker {
             None => {
                 self.error(
                     format!(
-                        "unknown type '{}'; expected Int, Float, Bool, String, or Unit",
+                        "unknown type '{}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit",
                         syntax.name
                     ),
                     syntax.span,
@@ -343,9 +352,13 @@ impl Checker {
                 body,
                 span,
             } => {
-                // Iterable/collection types are deliberately outside this first
-                // primitive-type milestone. Name resolution still validates it.
-                let _ = self.expression(iterable);
+                let iterable_type = self.expression(iterable);
+                if !matches!(iterable_type, Type::List | Type::Tuple | Type::Dict | Type::String | Type::Unknown) {
+                    self.error(
+                        format!("for loop requires a List, Tuple, Dict, or String iterable, found {iterable_type}"),
+                        expr_span(iterable),
+                    );
+                }
                 self.push_scope();
                 self.define(
                     name,
@@ -414,16 +427,45 @@ impl Checker {
             Expr::String { .. } => Type::String,
             Expr::Boolean { .. } => Type::Bool,
             Expr::List { elements, .. } => {
-                for element in elements { self.expression(element); }
-                Type::Unknown
+                let mut element_type = None;
+                for element in elements {
+                    let actual = self.expression(element);
+                    if actual != Type::Unknown {
+                        if let Some(expected) = element_type {
+                            if expected != actual {
+                                self.error(format!("list elements must have one consistent type, found {expected} and {actual}"), expr_span(element));
+                            }
+                        } else { element_type = Some(actual); }
+                    }
+                }
+                Type::List
             }
             Expr::Dict { entries, .. } => {
-                for (key, value) in entries { self.expression(key); self.expression(value); }
-                Type::Unknown
+                let mut key_type = None;
+                let mut value_type = None;
+                for (key, value) in entries {
+                    let actual_key = self.expression(key);
+                    let actual_value = self.expression(value);
+                    if actual_key != Type::Unknown {
+                        if let Some(expected) = key_type {
+                            if expected != actual_key {
+                                self.error(format!("dictionary keys must have one consistent type, found {expected} and {actual_key}"), expr_span(key));
+                            }
+                        } else { key_type = Some(actual_key); }
+                    }
+                    if actual_value != Type::Unknown {
+                        if let Some(expected) = value_type {
+                            if expected != actual_value {
+                                self.error(format!("dictionary values must have one consistent type, found {expected} and {actual_value}"), expr_span(value));
+                            }
+                        } else { value_type = Some(actual_value); }
+                    }
+                }
+                Type::Dict
             }
             Expr::Tuple { elements, .. } => {
                 for element in elements { self.expression(element); }
-                Type::Unknown
+                Type::Tuple
             }
             Expr::Identifier { name, .. } => match self.lookup(name) {
                 Some(variable) => variable.ty,
@@ -557,18 +599,30 @@ impl Checker {
                     Type::Unknown
                 }
             }
-            Expr::Index {
-                object,
-                index,
-                span,
-            } => {
-                self.expression(object);
-                self.expression(index);
-                self.error(
-                    "indexing requires collection types, which are not in the initial type checker",
-                    *span,
-                );
-                Type::Unknown
+            Expr::Index { object, index, span } => {
+                let object_type = self.expression(object);
+                let index_type = self.expression(index);
+                match object_type {
+                    Type::List | Type::Tuple => {
+                        self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                        Type::Unknown
+                    }
+                    Type::Dict => {
+                        if !matches!(index_type, Type::Int | Type::String | Type::Unknown) {
+                            self.error(format!("dictionary index must be Int or String, found {index_type}"), expr_span(index));
+                        }
+                        Type::Unknown
+                    }
+                    Type::String => {
+                        self.expect_type(index_type, Type::Int, expr_span(index), "string index");
+                        Type::String
+                    }
+                    Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(format!("cannot index a value of type {other}"), *span);
+                        Type::Unknown
+                    }
+                }
             }
         }
     }
@@ -798,6 +852,32 @@ mod tests {
             .unwrap_err()
             .iter()
             .any(|e| e.message.contains("unknown type 'Decimal'")));
+    }
+
+    #[test]
+    fn infers_collection_kinds_and_accepts_valid_indices() {
+        assert!(checked("let values: List = [1, 2, 3]\nlet mapping: Dict = {\"a\": 1}\nlet pair: Tuple = (1, \"x\")\nlet first = values[0]\nlet item = mapping[\"a\"]\nlet letter = \"mosh\"[1]\n").is_ok());
+    }
+
+    #[test]
+    fn rejects_heterogeneous_list_and_dictionary_entries() {
+        let list_errors = checked("let values = [1, \"two\"]\n").unwrap_err();
+        assert!(list_errors.iter().any(|e| e.message.contains("list elements must have one consistent type")));
+        let dict_errors = checked("let values = {\"a\": 1, \"b\": \"two\"}\n").unwrap_err();
+        assert!(dict_errors.iter().any(|e| e.message.contains("dictionary values must have one consistent type")));
+    }
+
+    #[test]
+    fn rejects_invalid_sequence_indices_and_non_iterable_for_loops() {
+        let index_errors = checked("let values = [1, 2]\nlet item = values[\"zero\"]\n").unwrap_err();
+        assert!(index_errors.iter().any(|e| e.message.contains("sequence index")));
+        let loop_errors = checked("for item in 42:\n    print(item)\n").unwrap_err();
+        assert!(loop_errors.iter().any(|e| e.message.contains("for loop requires")));
+    }
+
+    #[test]
+    fn accepts_for_loops_over_supported_collection_kinds() {
+        assert!(checked("for item in [1, 2, 3]:\n    print(item)\nfor key in {\"a\": 1}:\n    print(key)\nfor ch in \"mosh\":\n    print(ch)\n").is_ok());
     }
 
     #[test]
