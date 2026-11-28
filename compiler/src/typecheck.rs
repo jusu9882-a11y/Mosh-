@@ -1551,23 +1551,23 @@ function main():
 
     #[test]
     fn mutable_borrows_require_mutable_bindings_and_are_call_scoped() {
-        assert!(checked("function inspect(value: String):\\n    print(value)\\nmut message = \"hello\"\\ninspect(&mut message)\\nprint(message)\\n").is_ok());
-        let immutable = checked("function inspect(value: String):\\n    print(value)\\nlet message = \"hello\"\\ninspect(&mut message)\\n").unwrap_err();
+        assert!(checked("function inspect(value: String):\n    print(value)\nmut message = \"hello\"\ninspect(&mut message)\nprint(message)\n").is_ok());
+        let immutable = checked("function inspect(value: String):\n    print(value)\nlet message = \"hello\"\ninspect(&mut message)\n").unwrap_err();
         assert!(immutable.iter().any(|error| error.message.contains("cannot mutably borrow immutable binding 'message'")));
     }
 
     #[test]
     fn mutable_borrows_conflict_with_shared_and_other_mutable_borrows() {
-        let shared_conflict = checked("function combine(a: String, b: String):\\n    print(a)\\n    print(b)\\nmut message = \"hello\"\\ncombine(&mut message, &message)\\n").unwrap_err();
+        let shared_conflict = checked("function combine(a: String, b: String):\n    print(a)\n    print(b)\nmut message = \"hello\"\ncombine(&mut message, &message)\n").unwrap_err();
         assert!(shared_conflict.iter().any(|error| error.message.contains("conflicting borrow of 'message'")));
 
-        let exclusive_conflict = checked("function combine(a: String, b: String):\\n    print(a)\\n    print(b)\\nmut message = \"hello\"\\ncombine(&mut message, &mut message)\\n").unwrap_err();
+        let exclusive_conflict = checked("function combine(a: String, b: String):\n    print(a)\n    print(b)\nmut message = \"hello\"\ncombine(&mut message, &mut message)\n").unwrap_err();
         assert!(exclusive_conflict.iter().any(|error| error.message.contains("conflicting borrow of 'message'")));
     }
 
     #[test]
     fn shared_borrows_can_coexist_and_release_after_the_call() {
-        assert!(checked("function inspect(a: String, b: String):\\n    print(a)\\n    print(b)\\nlet message = \"hello\"\\ninspect(&message, &message)\\nprint(message)\\n").is_ok());
+        assert!(checked("function inspect(a: String, b: String):\n    print(a)\n    print(b)\nlet message = \"hello\"\ninspect(&message, &message)\nprint(message)\n").is_ok());
     }
 
 }
