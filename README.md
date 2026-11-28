@@ -175,7 +175,7 @@ function first(items: List<String>) -> String:
 
 The checker preserves these types through variable bindings, function parameters and returns, indexing, iteration, and supported collection built-ins such as `push()`, `pop()`, `keys()`, and `remove()`. It reports incompatible literal elements, function arguments/returns, indexed assignments, and built-in collection values.
 
-Current limits: generic arguments must be primitive types (`Int`, `Float`, `Bool`, or `String`); nested generic collections are not supported yet. Legacy unparameterized `List`, `Dict`, and `Tuple` annotations remain accepted for compatibility. These are static diagnostics; the runtime collection representation remains the existing list/dictionary/tuple value model.
+Nested generic collection annotations are supported recursively, including `List<List<Int>>`, `Dict<String, List<Int>>`, and tuples containing nested collection types. The checker preserves nested types through indexing, function parameters and returns, and compatibility checks. Legacy unparameterized `List`, `Dict`, and `Tuple` annotations remain accepted for compatibility. These are static diagnostics; the runtime collection representation remains the existing list/dictionary/tuple value model.
 
 ## Example
 
