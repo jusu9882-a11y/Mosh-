@@ -92,7 +92,7 @@ Use `detachCamera()` when the host no longer needs camera access but wants to ke
 ## Current implementation boundaries
 
 - Implemented in this Android library: CameraX capability check, runtime CAMERA permission request, back/front lens selection, preview, bounded latest-frame analysis, copied luma-plane delivery, lifecycle pause/restart, explicit close, and a `MoshRuntime` host API to attach/start/poll/detach the camera.
-- Camera frames are currently exposed to Android/Kotlin host code, **not yet as `device.camera.*` Mosh expressions**. The synchronous Rust evaluator still needs an explicit native resource and frame-transfer API before Mosh source can safely consume image data.
+- Camera frames are polled by the Kotlin host and copied through JNI into a validated, owned Rust runtime snapshot (maximum 16 MiB). **They are not yet exposed as `device.camera.*` Mosh expressions**; the next step is to define safe source-level frame metadata/pixel access and lifecycle semantics.
 - Android framework battery telemetry is available through `AndroidDeviceHost` and the JNI backend.
 - The default Rust backend reads Linux/Android procfs/sysfs memory, CPU, and storage telemetry where the process has access.
 - Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, and other hardware adapters are not implemented yet.
