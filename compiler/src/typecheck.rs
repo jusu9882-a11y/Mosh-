@@ -166,18 +166,92 @@ impl Checker {
     }
 
     fn resolve_type(&mut self, syntax: &TypeExpr) -> Option<Type> {
-        match Type::from_name(&syntax.name) {
-            Some(ty) => Some(ty),
-            None => {
+        let (base, arguments) = match syntax.name.split_once('<') {
+            Some((base, rest)) => (base, Some(rest.strip_suffix('>').unwrap_or(rest))),
+            None => (syntax.name.as_str(), None),
+        };
+        let Some(ty) = Type::from_name(base) else {
+            self.error(
+                format!("unknown type '{}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit", base),
+                syntax.span,
+            );
+            return None;
+        };
+        let args = arguments.map(|value| value.split(',').collect::<Vec<_>>()).unwrap_or_default();
+        let expected_arity = match ty {
+            Type::List => Some(1),
+            Type::Dict => Some(2),
+            Type::Tuple => None,
+            _ => Some(0),
+        };
+        if let Some(expected) = expected_arity {
+            if args.len() != expected {
                 self.error(
-                    format!(
-                        "unknown type '{}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit",
-                        syntax.name
-                    ),
+                    format!("type '{base}' expects {expected} type argument(s), found {}", args.len()),
                     syntax.span,
                 );
-                None
+                return None;
             }
+        } else if args.is_empty() {
+            self.error("Tuple requires at least one element type argument", syntax.span);
+            return None;
+        }
+        for argument in &args {
+            if Type::from_name(argument).is_none() || matches!(*argument, "List" | "Dict" | "Tuple") {
+                self.error(
+                    format!("unsupported or unknown generic type argument '{argument}'; nested collection types are not supported yet"),
+                    syntax.span,
+                );
+                return None;
+            }
+        }
+        Some(ty)
+    }
+
+    fn validate_generic_initializer(&mut self, syntax: &TypeExpr, initializer: &Expr) {
+        let Some((base, rest)) = syntax.name.split_once('<') else { return; };
+        let Some(arguments) = rest.strip_suffix('>') else { return; };
+        let arguments = arguments.split(',').collect::<Vec<_>>();
+        match (base, initializer) {
+            ("List", Expr::List { elements, .. }) if arguments.len() == 1 => {
+                let expected = Type::from_name(arguments[0]).unwrap_or(Type::Unknown);
+                for element in elements {
+                    let actual = self.expression(element);
+                    self.expect_type(actual, expected, expr_span(element), "list element type mismatch");
+                }
+            }
+            ("Dict", Expr::Dict { entries, .. }) if arguments.len() == 2 => {
+                let expected_key = Type::from_name(arguments[0]).unwrap_or(Type::Unknown);
+                let expected_value = Type::from_name(arguments[1]).unwrap_or(Type::Unknown);
+                for (key, value) in entries {
+                    let actual_key = self.expression(key);
+                    let actual_value = self.expression(value);
+                    self.expect_type(actual_key, expected_key, expr_span(key), "dictionary key type mismatch");
+                    self.expect_type(actual_value, expected_value, expr_span(value), "dictionary value type mismatch");
+                }
+            }
+            ("Tuple", Expr::Tuple { elements, .. }) => {
+                if elements.len() != arguments.len() {
+                    self.error(
+                        format!("tuple type expects {} element(s), found {}", arguments.len(), elements.len()),
+                        expr_span(initializer),
+                    );
+                }
+                for (index, element) in elements.iter().enumerate() {
+                    if let Some(argument) = arguments.get(index) {
+                        let expected = Type::from_name(argument).unwrap_or(Type::Unknown);
+                        let actual = self.expression(element);
+                        self.expect_type(actual, expected, expr_span(element), &format!("tuple element {} type mismatch", index + 1));
+                    }
+                }
+            }
+            ("List" | "Dict" | "Tuple", _) => {
+                self.error(
+                    format!("generic {base} annotation requires a matching collection literal initializer in this checker version"),
+                    expr_span(initializer),
+                );
+            }
+            _ => {}
         }
     }
 
@@ -276,6 +350,9 @@ impl Checker {
             } => {
                 let annotation = ty.as_ref().and_then(|syntax| self.resolve_type(syntax));
                 let inferred = value.as_ref().map(|expr| self.expression(expr));
+                if let (Some(syntax), Some(initializer)) = (ty.as_ref(), value.as_ref()) {
+                    self.validate_generic_initializer(syntax, initializer);
+                }
                 let final_type = match (annotation, inferred) {
                     (Some(expected), Some(actual)) => {
                         self.expect_type(
@@ -873,6 +950,27 @@ mod tests {
         assert!(index_errors.iter().any(|e| e.message.contains("sequence index")));
         let loop_errors = checked("for item in 42:\n    print(item)\n").unwrap_err();
         assert!(loop_errors.iter().any(|e| e.message.contains("for loop requires")));
+    }
+
+    #[test]
+    fn validates_parameterized_collection_literal_annotations() {
+        assert!(checked("let values: List<Int> = [1, 2, 3]\\n").is_ok());
+        assert!(checked("let mapping: Dict<String, Int> = {\\\"a\\\": 1}\\n").is_ok());
+        assert!(checked("let pair: Tuple<Int, String> = (1, \\\"x\\\")\\n").is_ok());
+
+        let list_error = checked("let values: List<Int> = [1, \\\"two\\\"]\\n").unwrap_err();
+        assert!(list_error.iter().any(|e| e.message.contains("list element type mismatch")));
+        let dict_error = checked("let values: Dict<String, Int> = {\\\"a\\\": \\\"wrong\\\"}\\n").unwrap_err();
+        assert!(dict_error.iter().any(|e| e.message.contains("dictionary value type mismatch")));
+        let tuple_error = checked("let pair: Tuple<Int, String> = (1, 2)\\n").unwrap_err();
+        assert!(tuple_error.iter().any(|e| e.message.contains("tuple element 2 type mismatch")));
+    }
+
+    #[test]
+    fn rejects_invalid_generic_collection_arities_and_nested_arguments() {
+        assert!(checked("let values: List = [1]\\n").unwrap_err().iter().any(|e| e.message.contains("expects 1 type argument")));
+        assert!(checked("let values: Dict<String> = {}\\n").unwrap_err().iter().any(|e| e.message.contains("expects 2 type arguments")));
+        assert!(checked("let values: List<List> = []\\n").unwrap_err().iter().any(|e| e.message.contains("nested collection types")));
     }
 
     #[test]
