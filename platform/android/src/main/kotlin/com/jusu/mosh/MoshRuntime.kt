@@ -73,7 +73,17 @@ class MoshRuntime(context: Context) : AutoCloseable {
      */
     fun pollCameraFrame(timeout: Long, unit: TimeUnit): CameraXDevice.CameraFrame? {
         val session = checkNotNull(cameraSession) { "Camera is not attached" }
-        return session.pollFrame(timeout, unit)
+        val frame = session.pollFrame(timeout, unit)
+        if (frame != null) {
+            // Serialize the short JNI copy with close(); polling remains outside the monitor.
+            synchronized(this) {
+                check(handle != 0L) { "Mosh runtime is closed" }
+                check(nativeSubmitCameraFrame(handle, frame.width, frame.height, frame.rotationDegrees, frame.timestampNanos, frame.rowStride, frame.pixelStride, frame.luma)) {
+                    "Native Mosh runtime rejected the camera frame layout"
+                }
+            }
+        }
+        return frame
     }
 
     fun cameraDroppedFrameCount(): Long =
@@ -102,6 +112,7 @@ class MoshRuntime(context: Context) : AutoCloseable {
     private external fun nativeFree(handle: Long)
     private external fun nativeEval(handle: Long, source: String): String
     private external fun nativeVersion(): String
+    private external fun nativeSubmitCameraFrame(handle: Long, width: Int, height: Int, rotationDegrees: Int, timestampNanos: Long, rowStride: Int, pixelStride: Int, luma: ByteArray): Boolean
 
     companion object {
         init {
