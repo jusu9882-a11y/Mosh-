@@ -157,6 +157,13 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
         checker.statement(statement);
     }
 
+    if let Err(ownership_errors) = crate::source_ownership::check_program(program) {
+        checker.errors.extend(ownership_errors.into_iter().map(|error| TypeError {
+            message: error.message,
+            span: error.span,
+        }));
+    }
+
     if checker.errors.is_empty() {
         Ok(())
     } else {
@@ -699,6 +706,7 @@ impl Checker {
                     {
                         Type::Bool
                     }
+                    TokenKind::Ampersand => operand_type.clone(),
                     TokenKind::Minus => {
                         self.error(
                             format!("unary '-' requires a numeric operand, found {operand_type}"),
@@ -711,7 +719,7 @@ impl Checker {
                         Type::Unknown
                     }
                     _ => {
-                        self.error("pointer and address operators are not part of the primitive type-checking milestone", *span);
+                        self.error("pointer dereference is not part of the primitive type-checking milestone", *span);
                         Type::Unknown
                     }
                 }
@@ -1512,6 +1520,32 @@ function consume(value: Int):
 function main():
     consume(data.answer)
 "#).is_ok());
+    }
+
+    #[test]
+    fn source_ownership_rejects_use_after_move() {
+        let errors = checked("let first = \"owned\"\nlet second = first\nprint(first)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'first'")));
+    }
+
+    #[test]
+    fn source_ownership_moves_into_user_functions_but_print_borrows() {
+        assert!(checked("let message = \"hello\"\nprint(message)\nprint(message)\n").is_ok());
+        let errors = checked("function consume(value: String):\n    print(value)\nlet message = \"hello\"\nconsume(message)\nprint(message)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'message'")));
+    }
+
+    #[test]
+    fn explicit_shared_borrow_is_scoped_to_the_call() {
+        assert!(checked("function inspect(value: String):\n    print(value)\nlet message = \"hello\"\ninspect(&message)\nprint(message)\n").is_ok());
+        let errors = checked("function combine(left: String, right: String):\n    print(left)\n    print(right)\nlet message = \"hello\"\ncombine(&message, message)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("cannot move 'message' while it is borrowed")));
+    }
+
+    #[test]
+    fn generic_collection_parameters_are_owned_values() {
+        let errors = checked("function consume(items: List<String>):\\n    print(items)\\nlet words: List<String> = [\"one\", \"two\"]\\nconsume(words)\\nprint(words)\\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'words'")));
     }
 
 }
