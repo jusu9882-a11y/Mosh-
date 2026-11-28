@@ -736,7 +736,7 @@ impl Checker {
                     span: callee_span,
                 } = callee.as_ref()
                 {
-                    if matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir" | "path_join" | "current_dir" | "absolute_path" | "is_dir" | "is_file" | "file_size" | "list_dir" | "range" | "sum" | "sqrt" | "pow" | "min" | "max" | "round" | "int" | "type") {
+                    if crate::builtins::is_builtin(name) {
                         let argument_types = arguments.iter().map(|argument| self.expression(argument)).collect::<Vec<_>>();
                         let arity = |checker: &mut Checker, expected: usize| {
                             if arguments.len() != expected {
