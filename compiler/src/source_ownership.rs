@@ -24,6 +24,8 @@ struct Analyzer {
     state: OwnershipState,
     scopes: Vec<HashMap<String, ValueKind>>,
     mutable_scopes: Vec<HashSet<String>>,
+    binding_ids: Vec<HashMap<String, u64>>,
+    next_binding_id: u64,
     errors: Vec<SourceOwnershipError>,
 }
 
@@ -31,6 +33,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
     let mut analyzer = Analyzer::default();
     analyzer.scopes.push(HashMap::new());
     analyzer.mutable_scopes.push(HashSet::new());
+    analyzer.binding_ids.push(HashMap::new());
     for statement in &program.statements {
         analyzer.statement(statement);
     }
@@ -51,17 +54,30 @@ impl Analyzer {
         }
     }
 
-    fn is_mutable_place(&self, place: &Place) -> bool {
-        self.scopes.iter().zip(&self.mutable_scopes).rev()
-            .find(|(bindings, _)| bindings.contains_key(&place.root))
-            .is_some_and(|(_, mutable)| mutable.contains(&place.root))
+    fn bind(&mut self, name: &str, kind: ValueKind, mutable: bool) {
+        let id = self.next_binding_id;
+        self.next_binding_id = self.next_binding_id.checked_add(1).expect("binding identifier space exhausted");
+        self.scopes.last_mut().expect("scope exists").insert(name.to_owned(), kind);
+        self.binding_ids.last_mut().expect("binding-id scope exists").insert(name.to_owned(), id);
+        if mutable { self.mutable_scopes.last_mut().expect("mutable scope exists").insert(name.to_owned()); }
     }
 
-    fn place(expr: &Expr) -> Option<Place> {
+    fn is_mutable_place(&self, place: &Place) -> bool {
+        let Some((name, id_text)) = place.root.rsplit_once('#') else { return false; };
+        let Ok(id) = id_text.parse::<u64>() else { return false; };
+        self.binding_ids.iter().zip(&self.mutable_scopes).rev()
+            .find(|(bindings, _)| bindings.get(name) == Some(&id))
+            .is_some_and(|(_, mutable)| mutable.contains(name))
+    }
+
+    fn place(&self, expr: &Expr) -> Option<Place> {
         match expr {
-            Expr::Identifier { name, .. } => Some(Place::new(name.clone())),
-            Expr::Member { object, name, .. } => Self::place(object).map(|p| p.field(name.clone())),
-            Expr::Index { object, index, .. } => Self::place(object).map(|p| {
+            Expr::Identifier { name, .. } => {
+                let id = self.binding_ids.iter().rev().find_map(|scope| scope.get(name)).copied().unwrap_or(u64::MAX);
+                Some(Place::new(format!("{name}#{id}")))
+            },
+            Expr::Member { object, name, .. } => self.place(object).map(|p| p.field(name.clone())),
+            Expr::Index { object, index, .. } => self.place(object).map(|p| {
                 if let Expr::Integer { value, .. } = index.as_ref() {
                     value.parse::<usize>().map(|i| p.clone().index(i)).unwrap_or_else(|_| p.dynamic_index())
                 } else { p.dynamic_index() }
@@ -71,7 +87,7 @@ impl Analyzer {
     }
 
     fn transfer(&mut self, expr: &Expr) {
-        if let Some(place) = Self::place(expr) {
+        if let Some(place) = self.place(expr) {
             if let Err(error) = self.state.read(&place) {
                 self.error(error.to_string(), expr_span(expr));
                 return;
@@ -91,7 +107,7 @@ impl Analyzer {
     }
 
     fn read_expression(&mut self, expr: &Expr) {
-        if let Some(place) = Self::place(expr) {
+        if let Some(place) = self.place(expr) {
             if let Err(error) = self.state.read(&place) {
                 self.error(error.to_string(), expr_span(expr));
             }
@@ -113,7 +129,7 @@ impl Analyzer {
                     if builtin { self.read_expression(argument); continue; }
                     if let Expr::Unary { operator, operand, .. } = argument {
                         if *operator == crate::lexer::TokenKind::Ampersand || *operator == crate::lexer::TokenKind::Mut {
-                            if let Some(place) = Self::place(operand) {
+                            if let Some(place) = self.place(operand) {
                                 let kind = if *operator == crate::lexer::TokenKind::Mut {
                                     if !self.is_mutable_place(&place) {
                                         self.error(format!("cannot mutably borrow immutable binding '{}'", place.root), expr_span(argument));
@@ -149,17 +165,14 @@ impl Analyzer {
                 if let Some(value) = value {
                     let kind = self.kind_of(value);
                     self.transfer(value);
-                    self.scopes.last_mut().expect("scope exists").insert(name.clone(), kind);
+                    self.bind(name, kind, *mutable);
                 } else {
-                    self.scopes.last_mut().expect("scope exists").insert(name.clone(), ValueKind::Copy);
-                }
-                if *mutable {
-                    self.mutable_scopes.last_mut().expect("mutable scope exists").insert(name.clone());
+                    self.bind(name, ValueKind::Copy, *mutable);
                 }
             }
             Stmt::Assign { target, value, .. } => {
                 self.transfer(value);
-                if let Some(place) = Self::place(target) { self.state.reinitialize(&place); }
+                if let Some(place) = self.place(target) { self.state.reinitialize(&place); }
                 if let Expr::Identifier { name, .. } = target {
                     let kind = self.kind_of(value);
                     if let Some(scope) = self.scopes.iter_mut().rev().find(|s| s.contains_key(name)) {
@@ -173,6 +186,7 @@ impl Analyzer {
             Stmt::Function { params, body, .. } => {
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
+                self.binding_ids.push(HashMap::new());
                 for parameter in params {
                     let parameter_type = parameter.ty.name.as_str();
                     let kind = if matches!(parameter_type, "String" | "List" | "Dict" | "Tuple")
@@ -184,30 +198,35 @@ impl Analyzer {
                     } else {
                         ValueKind::Copy
                     };
-                    self.scopes.last_mut().unwrap().insert(parameter.name.clone(), kind);
+                    self.bind(&parameter.name, kind, false);
                 }
                 let outer_state = std::mem::take(&mut self.state);
                 for child in body { self.statement(child); }
                 self.state = outer_state;
                 self.scopes.pop();
                 self.mutable_scopes.pop();
+                self.binding_ids.pop();
             }
             Stmt::If { condition, then_body, else_body, .. } => {
                 self.read_expression(condition);
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
+                self.binding_ids.push(HashMap::new());
                 for child in then_body { self.statement(child); }
                 self.scopes.pop();
                 self.mutable_scopes.pop();
+                self.binding_ids.pop();
                 let left = self.state.clone();
                 self.state = before.clone();
                 if let Some(body) = else_body {
                     self.scopes.push(HashMap::new());
                     self.mutable_scopes.push(HashSet::new());
+                self.binding_ids.push(HashMap::new());
                     for child in body { self.statement(child); }
                     self.scopes.pop();
                     self.mutable_scopes.pop();
+                self.binding_ids.pop();
                 }
                 self.state = OwnershipState::join(&left, &self.state);
             }
@@ -216,28 +235,34 @@ impl Analyzer {
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
+                self.binding_ids.push(HashMap::new());
                 for child in body { self.statement(child); }
                 self.scopes.pop();
                 self.mutable_scopes.pop();
+                self.binding_ids.pop();
                 self.state = OwnershipState::join(&before, &self.state);
             }
             Stmt::For { name, iterable, body, .. } => {
                 self.read_expression(iterable);
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
-                self.scopes.last_mut().unwrap().insert(name.clone(), ValueKind::Copy);
+                self.binding_ids.push(HashMap::new());
+                self.bind(name, ValueKind::Copy, false);
                 for child in body { self.statement(child); }
                 self.scopes.pop();
                 self.mutable_scopes.pop();
+                self.binding_ids.pop();
             }
             Stmt::Try { body, catch_name, catch_body, .. } => {
                 for child in body { self.statement(child); }
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
-                self.scopes.last_mut().unwrap().insert(catch_name.clone(), ValueKind::Copy);
+                self.binding_ids.push(HashMap::new());
+                self.bind(catch_name, ValueKind::Copy, false);
                 for child in catch_body { self.statement(child); }
                 self.scopes.pop();
                 self.mutable_scopes.pop();
+                self.binding_ids.pop();
             }
             Stmt::Import { .. } | Stmt::Return { value: None, .. } => {}
         }
@@ -263,6 +288,12 @@ mod tests {
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
         check_program(&program)
+    }
+
+    #[test]
+    fn shadowed_bindings_have_independent_ownership_state() {
+        assert!(check("let item = \"outer\"\nif true:\n    let item = \"inner\"\n    let moved = item\n    print(item)\nprint(item)\n").is_err());
+        assert!(check("let item = \"outer\"\nif true:\n    let item = \"inner\"\n    let moved = item\nprint(item)\n").is_ok());
     }
 
     #[test]
