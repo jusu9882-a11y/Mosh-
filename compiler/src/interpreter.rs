@@ -120,7 +120,8 @@ struct Binding {
 
 #[derive(Debug, Clone)]
 struct Function {
-    params: Vec<String>,
+    params: Vec<crate::parser::Parameter>,
+    return_type: Option<crate::parser::TypeExpr>,
     body: Vec<Stmt>,
 }
 
@@ -140,6 +141,52 @@ pub struct Interpreter {
     device_registry: DeviceRegistry,
     module_registry: ModuleRegistry,
     camera_frame: Arc<Mutex<Option<LumaFrame>>>,
+}
+
+
+fn runtime_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Integer(_) => "Int",
+        Value::Float(_) => "Float",
+        Value::Boolean(_) => "Bool",
+        Value::String(_) => "String",
+        Value::List(_) => "List",
+        Value::Dict(_) => "Dict",
+        Value::Tuple(_) => "Tuple",
+        Value::Nil => "Unit",
+        Value::Module(_) => "Module",
+        Value::FunctionRef(_, _) | Value::DeviceFunction(_, _) | Value::StdFunction(_, _) => "Function",
+        Value::DeviceRoot | Value::StdRoot => "Namespace",
+        Value::DeviceModule(_) | Value::StdModule(_) => "Module",
+    }
+}
+
+fn runtime_type_matches(value: &Value, expected: &str) -> bool {
+    let expected = expected.trim();
+    if let Some(inner) = expected.strip_prefix("List<").and_then(|s| s.strip_suffix('>')) {
+        return match value {
+            Value::List(values) => values.borrow().iter().all(|item| runtime_type_matches(item, inner)),
+            _ => false,
+        };
+    }
+    if let Some(inner) = expected.strip_prefix("Dict<String,").and_then(|s| s.strip_suffix('>')) {
+        let inner = inner.trim();
+        return match value {
+            Value::Dict(entries) => entries.borrow().values().all(|item| runtime_type_matches(item, inner)),
+            _ => false,
+        };
+    }
+    match expected {
+        "Int" => matches!(value, Value::Integer(_)),
+        "Float" => matches!(value, Value::Float(_) | Value::Integer(_)),
+        "Bool" => matches!(value, Value::Boolean(_)),
+        "String" => matches!(value, Value::String(_)),
+        "List" => matches!(value, Value::List(_)),
+        "Dict" => matches!(value, Value::Dict(_)),
+        "Tuple" => matches!(value, Value::Tuple(_)),
+        "Unit" => matches!(value, Value::Nil),
+        _ => true,
+    }
 }
 
 impl Interpreter {
@@ -255,9 +302,10 @@ impl Interpreter {
                 self.scopes.last_mut().expect("interpreter always has a scope").insert(alias.clone(), Binding { value: Value::Module(module), mutable: false });
                 Ok(Flow::Continue)
             }
-            Stmt::Function { name, params, body, .. } => {
+            Stmt::Function { name, params, return_type, body, .. } => {
                 self.functions.insert(name.clone(), Function {
-                    params: params.iter().map(|p| p.name.clone()).collect(),
+                    params: params.clone(),
+                    return_type: return_type.clone(),
                     body: body.clone(),
                 });
                 Ok(Flow::Continue)
@@ -1101,11 +1149,21 @@ impl Interpreter {
                 }
                 self.scopes.push(HashMap::new());
                 for (param, value) in function.params.iter().zip(args) {
-                    self.scopes.last_mut().unwrap().insert(param.clone(), Binding { value, mutable: false });
+                    if !runtime_type_matches(&value, &param.ty.name) {
+                        self.scopes.pop();
+                        return Err(self.error(&format!("function '{name}' parameter '{}' expects {}, found {}", param.name, param.ty.name, runtime_type_name(&value)), param.span));
+                    }
+                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value, mutable: false });
                 }
                 let result = self.execute_block(&function.body, false);
                 self.scopes.pop();
-                match result? { Flow::Continue => Ok(Value::Nil), Flow::Return(value) => Ok(value) }
+                let value = match result? { Flow::Continue => Value::Nil, Flow::Return(value) => value };
+                if let Some(expected) = &function.return_type {
+                    if !runtime_type_matches(&value, &expected.name) {
+                        return Err(self.error(&format!("function '{name}' return type mismatch: expected {}, found {}", expected.name, runtime_type_name(&value)), expected.span));
+                    }
+                }
+                Ok(value)
             }
         }
     }
@@ -1967,4 +2025,25 @@ len(mounts) + len(alias_mounts)
     fn reports_undefined_names() {
         assert!(run("unknown\n").unwrap_err().message.contains("undefined variable"));
     }
+    #[test]
+    fn annotated_function_parameters_are_checked_at_runtime() {
+        assert_eq!(run("function add(value: Int) -> Int:\n    return value + 1\nadd(4)\n").unwrap(), Value::Integer(5));
+        let error = run("function add(value: Int) -> Int:\n    return value + 1\nadd(\"four\")\n").unwrap_err();
+        assert!(error.message.contains("parameter 'value' expects Int, found String"));
+    }
+
+    #[test]
+    fn annotated_function_return_types_are_checked_at_runtime() {
+        let error = run("function answer() -> Int:\n    return \"wrong\"\nanswer()\n").unwrap_err();
+        assert!(error.message.contains("return type mismatch: expected Int, found String"));
+        assert_eq!(run("function nothing() -> Unit:\n    return\nnothing()\n").unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn generic_list_function_parameters_validate_elements() {
+        assert_eq!(run("function first(values: List<Int>) -> Int:\n    return values[0]\nfirst([7, 8])\n").unwrap(), Value::Integer(7));
+        let error = run("function first(values: List<Int>) -> Int:\n    return values[0]\nfirst([\"bad\"])\n").unwrap_err();
+        assert!(error.message.contains("parameter 'values' expects List<Int>"));
+    }
+
 }
