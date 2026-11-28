@@ -282,6 +282,32 @@ impl Checker {
             .find_map(|scope| scope.variables.get(name).cloned())
     }
 
+    fn refine_empty_list_binding(&mut self, name: &str, value_type: &Type, span: Span) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(variable) = scope.variables.get_mut(name) {
+                match &variable.ty {
+                    Type::ListOf(element) if **element == Type::Unknown => {
+                        variable.ty = Type::ListOf(Box::new(value_type.clone()));
+                    }
+                    Type::ListOf(element) => {
+                        if !type_compatible(value_type, element) {
+                            self.errors.push(TypeError {
+                                message: format!("push() value type mismatch: expected {element}, found {value_type}"),
+                                span,
+                            });
+                        }
+                    }
+                    Type::List => {}
+                    other => self.errors.push(TypeError {
+                        message: format!("push() expects a List, found {other}"),
+                        span,
+                    }),
+                }
+                return;
+            }
+        }
+    }
+
     fn define(&mut self, name: &str, variable: Variable, span: Span) {
         let duplicate = self
             .scopes
@@ -672,10 +698,22 @@ impl Checker {
                             "push" => {
                                 arity(self, 2);
                                 if let (Some(collection), Some(value)) = (argument_types.first(), argument_types.get(1)) {
-                                    match collection {
-                                        Type::ListOf(element) => self.expect_type(value.clone(), *element.clone(), *span, "push() value type mismatch"),
-                                        Type::List => {},
-                                        other => self.error(format!("push() expects a List, found {other}"), *span),
+                                    if let (Some(Expr::Identifier { name, .. }), Some(value)) = (arguments.first(), argument_types.get(1)) {
+                                        if matches!(collection, Type::ListOf(element) if **element == Type::Unknown) {
+                                            self.refine_empty_list_binding(name, value, *span);
+                                        } else {
+                                            match collection {
+                                                Type::ListOf(element) => self.expect_type(value.clone(), *element.clone(), *span, "push() value type mismatch"),
+                                                Type::List => {},
+                                                other => self.error(format!("push() expects a List, found {other}"), *span),
+                                            }
+                                        }
+                                    } else {
+                                        match collection {
+                                            Type::ListOf(element) => self.expect_type(value.clone(), *element.clone(), *span, "push() value type mismatch"),
+                                            Type::List => {},
+                                            other => self.error(format!("push() expects a List, found {other}"), *span),
+                                        }
                                     }
                                 }
                                 Type::Unit
@@ -1247,6 +1285,23 @@ mod tests {
             "mut matrix: List<List<Int>> = [[1]]\nmatrix[0][0] = \"bad\"\n"
         ).unwrap_err();
         assert!(bad_nested_assignment.iter().any(|error| error.message.contains("list element assignment type mismatch")));
+    }
+
+    #[test]
+    fn infers_empty_list_element_type_from_first_push() {
+        assert!(checked(
+            "let items = []\npush(items, 7)\nlet first: Int = items[0]\npush(items, 8)\n"
+        ).is_ok());
+
+        let mismatch = checked(
+            "let items = []\npush(items, 7)\npush(items, \"wrong\")\n"
+        ).unwrap_err();
+        assert!(mismatch.iter().any(|error| error.message.contains("push() value type mismatch")));
+
+        let annotated = checked(
+            "let items: List<Int> = []\npush(items, 7)\nlet first: Int = pop(items)\n"
+        );
+        assert!(annotated.is_ok());
     }
 
     #[test]
