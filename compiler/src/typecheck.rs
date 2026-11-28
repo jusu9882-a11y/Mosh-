@@ -863,7 +863,28 @@ impl Checker {
                                 }
                                 Type::String
                             }
-                            "len" => { arity(self, 1); Type::Int }
+                            "len" => {
+                                arity(self, 1);
+                                if let Some(actual) = argument_types.first() {
+                                    if !matches!(
+                                        actual,
+                                        Type::String
+                                            | Type::List
+                                            | Type::ListOf(_)
+                                            | Type::Dict
+                                            | Type::DictOf(_, _)
+                                            | Type::Tuple
+                                            | Type::TupleOf(_)
+                                            | Type::Unknown
+                                    ) {
+                                        self.error(
+                                            format!("len() expects a List, Dict, Tuple, or String, found {actual}"),
+                                            *span,
+                                        );
+                                    }
+                                }
+                                Type::Int
+                            }
                             "input" => { if arguments.len() > 1 { self.error(format!("input() accepts zero or one argument, found {}", arguments.len()), *span); } if let Some(prompt) = argument_types.first() { self.expect_type(prompt.clone(), Type::String, *span, "input() prompt type mismatch"); } Type::String }
                             "read_text" => { arity(self, 1); if let Some(path) = argument_types.first() { self.expect_type(path.clone(), Type::String, *span, "read_text() path type mismatch"); } Type::String }
                             "print" => Type::Unit,
@@ -1406,6 +1427,18 @@ let result = remove(mapping, 1)
     #[test]
     fn accepts_for_loops_over_supported_collection_kinds() {
         assert!(checked("for item in [1, 2, 3]:\n    print(item)\nfor key in {\"a\": 1}:\n    print(key)\nfor ch in \"mosh\":\n    print(ch)\n").is_ok());
+    }
+
+    #[test]
+    fn validates_len_argument_kinds() {
+        assert!(checked(
+            "len(\"mosh\")\nlen([1, 2])\nlen({\"a\": 1})\nlen((1, 2))\n"
+        ).is_ok());
+
+        let errors = checked("len(42)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains(
+            "len() expects a List, Dict, Tuple, or String"
+        )));
     }
 
     #[test]
