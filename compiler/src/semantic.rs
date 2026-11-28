@@ -281,7 +281,7 @@ impl Analyzer {
             } => {
                 if let Expr::Identifier { name, span } = callee.as_ref() {
                     // print is the compiler's initial built-in output function.
-                    if !matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir" | "path_join" | "current_dir" | "absolute_path" | "is_dir" | "is_file" | "file_size" | "list_dir" | "range" | "sum" | "sqrt" | "pow" | "min" | "max" | "round" | "int" | "type") && self.lookup(name).is_none() {
+                    if !crate::builtins::is_builtin(name) && self.lookup(name).is_none() {
                         self.error(format!("call to undefined function '{name}'"), *span);
                     }
                     if matches!(self.lookup(name), Some(SymbolKind::Variable { .. })) {
