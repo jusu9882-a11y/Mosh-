@@ -658,10 +658,19 @@ impl Checker {
                     span: callee_span,
                 } = callee.as_ref()
                 {
-                    if matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir") {
+                    if matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir") {
                         let argument_types = arguments.iter().map(|argument| self.expression(argument)).collect::<Vec<_>>();
+                        let arity = |checker: &mut Checker, expected: usize| {
+                            if arguments.len() != expected {
+                                checker.error(
+                                    format!("{name}() expects {expected} argument(s), found {}", arguments.len()),
+                                    *span,
+                                );
+                            }
+                        };
                         return match name.as_str() {
                             "push" => {
+                                arity(self, 2);
                                 if let (Some(collection), Some(value)) = (argument_types.first(), argument_types.get(1)) {
                                     match collection {
                                         Type::ListOf(element) => self.expect_type(value.clone(), *element.clone(), *span, "push() value type mismatch"),
@@ -671,31 +680,128 @@ impl Checker {
                                 }
                                 Type::Unit
                             }
-                            "pop" => match argument_types.first() {
-                                Some(Type::ListOf(element)) => *element.clone(),
-                                Some(Type::List) => Type::Unknown,
-                                Some(other) => { self.error(format!("pop() expects a List, found {other}"), *span); Type::Unknown }
-                                None => Type::Unknown,
-                            },
-                            "keys" => match argument_types.first() {
-                                Some(Type::DictOf(_, _)) | Some(Type::Dict) => Type::ListOf(Box::new(Type::String)),
-                                Some(other) => { self.error(format!("keys() expects a Dict, found {other}"), *span); Type::Unknown }
-                                None => Type::Unknown,
-                            },
-                            "remove" => match argument_types.first() {
-                                Some(Type::DictOf(_, value)) => { if let Some(key) = argument_types.get(1) { self.expect_type(key.clone(), Type::String, *span, "remove() key type mismatch"); } *value.clone() }
-                                Some(Type::Dict) => Type::Unknown,
-                                Some(other) => { self.error(format!("remove() expects a Dict, found {other}"), *span); Type::Unknown }
-                                None => Type::Unknown,
-                            },
-                            "has_key" => {
-                                if let Some(key) = argument_types.get(1) { self.expect_type(key.clone(), Type::String, *span, "has_key() key type mismatch"); }
+                            "pop" => {
+                                arity(self, 1);
+                                match argument_types.first() {
+                                    Some(Type::ListOf(element)) => *element.clone(),
+                                    Some(Type::List) => Type::Unknown,
+                                    Some(other) => { self.error(format!("pop() expects a List, found {other}"), *span); Type::Unknown }
+                                    None => Type::Unknown,
+                                }
+                            }
+                            "keys" => {
+                                arity(self, 1);
+                                match argument_types.first() {
+                                    Some(Type::DictOf(key, _)) => {
+                                        self.expect_type(*key.clone(), Type::String, *span, "keys() dictionary key type mismatch");
+                                        Type::ListOf(Box::new(Type::String))
+                                    }
+                                    Some(Type::Dict) => Type::ListOf(Box::new(Type::String)),
+                                    Some(other) => { self.error(format!("keys() expects a Dict, found {other}"), *span); Type::Unknown }
+                                    None => Type::Unknown,
+                                }
+                            }
+                            "has_key" | "remove" => {
+                                arity(self, 2);
+                                if let Some(dictionary) = argument_types.first() {
+                                    match dictionary {
+                                        Type::DictOf(key, value) => {
+                                            self.expect_type(*key.clone(), Type::String, *span, &format!("{name}() dictionary key type mismatch"));
+                                            if let Some(actual_key) = argument_types.get(1) {
+                                                self.expect_type(actual_key.clone(), Type::String, *span, &format!("{name}() key type mismatch"));
+                                            }
+                                            if name == "has_key" { Type::Bool } else { *value.clone() }
+                                        }
+                                        Type::Dict => {
+                                            if let Some(actual_key) = argument_types.get(1) {
+                                                self.expect_type(actual_key.clone(), Type::String, *span, &format!("{name}() key type mismatch"));
+                                            }
+                                            if name == "has_key" { Type::Bool } else { Type::Unknown }
+                                        }
+                                        other => { self.error(format!("{name}() expects a Dict, found {other}"), *span); Type::Unknown }
+                                    }
+                                } else { Type::Unknown }
+                            }
+                            "values" => {
+                                arity(self, 1);
+                                match argument_types.first() {
+                                    Some(Type::DictOf(key, value)) => {
+                                        self.expect_type(*key.clone(), Type::String, *span, "values() dictionary key type mismatch");
+                                        Type::ListOf(value.clone())
+                                    }
+                                    Some(Type::Dict) => Type::List,
+                                    Some(other) => { self.error(format!("values() expects a Dict, found {other}"), *span); Type::Unknown }
+                                    None => Type::Unknown,
+                                }
+                            }
+                            "sorted" | "reverse" => {
+                                arity(self, 1);
+                                match argument_types.first() {
+                                    Some(Type::ListOf(element)) => {
+                                        if name == "sorted" && !matches!(element.as_ref(), Type::Int | Type::Float | Type::String | Type::Unknown) {
+                                            self.error(format!("sorted() elements must be numeric or String, found {element}"), *span);
+                                        }
+                                        Type::ListOf(element.clone())
+                                    }
+                                    Some(Type::TupleOf(elements)) => {
+                                        let element = elements.first().cloned().unwrap_or(Type::Unknown);
+                                        if elements.iter().any(|item| !type_compatible(item, &element) || !type_compatible(&element, item)) {
+                                            if name == "sorted" { self.error("sorted() requires a homogeneous tuple", *span); }
+                                        }
+                                        if name == "sorted" && !matches!(&element, Type::Int | Type::Float | Type::String | Type::Unknown) {
+                                            self.error(format!("sorted() elements must be numeric or String, found {element}"), *span);
+                                        }
+                                        Type::ListOf(Box::new(if elements.iter().all(|item| item == &element) { element } else { Type::Unknown }))
+                                    }
+                                    Some(Type::String) if name == "reverse" => Type::String,
+                                    Some(Type::List) | Some(Type::Tuple) => Type::List,
+                                    Some(other) => { self.error(format!("{name}() expects a List or Tuple{}", if name == "reverse" { " or String" } else { "" }), *span); Type::Unknown }
+                                    None => Type::Unknown,
+                                }
+                            }
+                            "split" => {
+                                arity(self, 2);
+                                for (index, actual) in argument_types.iter().take(2).enumerate() {
+                                    self.expect_type(actual.clone(), Type::String, *span, if index == 0 { "split() source type mismatch" } else { "split() separator type mismatch" });
+                                }
+                                Type::ListOf(Box::new(Type::String))
+                            }
+                            "join" => {
+                                arity(self, 2);
+                                if let Some(collection) = argument_types.first() {
+                                    self.expect_type(collection.clone(), Type::ListOf(Box::new(Type::String)), *span, "join() list type mismatch");
+                                }
+                                if let Some(separator) = argument_types.get(1) {
+                                    self.expect_type(separator.clone(), Type::String, *span, "join() separator type mismatch");
+                                }
+                                Type::String
+                            }
+                            "len" => { arity(self, 1); Type::Int }
+                            "input" => { if arguments.len() > 1 { self.error(format!("input() accepts zero or one argument, found {}", arguments.len()), *span); } if let Some(prompt) = argument_types.first() { self.expect_type(prompt.clone(), Type::String, *span, "input() prompt type mismatch"); } Type::String }
+                            "read_text" => { arity(self, 1); if let Some(path) = argument_types.first() { self.expect_type(path.clone(), Type::String, *span, "read_text() path type mismatch"); } Type::String }
+                            "print" => Type::Unit,
+                            "write_text" | "append_text" => {
+                                arity(self, 2);
+                                for actual in &argument_types { self.expect_type(actual.clone(), Type::String, *span, "file operation arguments must be String"); }
+                                Type::Unit
+                            }
+                            "create_dir" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "create_dir() path type mismatch"); } Type::Unit }
+                            "file_exists" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "file_exists() path type mismatch"); } Type::Bool }
+                            "upper" | "lower" | "trim" | "trim_start" | "trim_end" => {
+                                arity(self, 1);
+                                if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "string transformation argument type mismatch"); }
+                                Type::String
+                            }
+                            "contains" | "starts_with" | "ends_with" => {
+                                arity(self, 2);
+                                for actual in &argument_types { self.expect_type(actual.clone(), Type::String, *span, "string predicate arguments must be String"); }
                                 Type::Bool
                             }
-                            "len" => Type::Int,
-                            "input" | "read_text" => Type::String,
-                            "print" | "write_text" | "append_text" | "create_dir" => Type::Unit,
-                            "contains" | "starts_with" | "ends_with" | "file_exists" => Type::Bool,
+                            "replace" => {
+                                arity(self, 3);
+                                for actual in &argument_types { self.expect_type(actual.clone(), Type::String, *span, "replace() arguments must be String"); }
+                                Type::String
+                            }
                             _ => Type::Unknown,
                         };
                     }
@@ -1124,6 +1230,52 @@ mod tests {
         ).is_ok());
         let bad_push = checked("mut values: List<Int> = [1]\npush(values, \"bad\")\n").unwrap_err();
         assert!(bad_push.iter().any(|e| e.message.contains("push() value type mismatch")));
+    }
+
+    #[test]
+    fn propagates_nested_types_through_mutations_and_function_returns() {
+        assert!(checked(
+            "function build() -> List<Dict<String, List<Int>>>:\n    return [{\"scores\": [4, 5]}]\nmut records: List<Dict<String, List<Int>>> = build()\npush(records[0][\"scores\"], 6)\nrecords[0][\"scores\"][0] = 7\nlet result: Int = records[0][\"scores\"][2]\n"
+        ).is_ok());
+
+        let bad_push = checked(
+            "mut matrix: List<List<Int>> = [[1]]\npush(matrix[0], \"bad\")\n"
+        ).unwrap_err();
+        assert!(bad_push.iter().any(|error| error.message.contains("push() value type mismatch")));
+
+        let bad_nested_assignment = checked(
+            "mut matrix: List<List<Int>> = [[1]]\nmatrix[0][0] = \"bad\"\n"
+        ).unwrap_err();
+        assert!(bad_nested_assignment.iter().any(|error| error.message.contains("list element assignment type mismatch")));
+    }
+
+    #[test]
+    fn infers_generic_dictionary_and_sequence_builtin_results() {
+        assert!(checked(
+            r#"let mapping: Dict<String, List<Int>> = {"scores": [3, 4]}
+let all_keys: List<String> = keys(mapping)
+let all_values: List<List<Int>> = values(mapping)
+let present: Bool = has_key(mapping, "scores")
+let removed: List<Int> = remove(mapping, "scores")
+let reversed: List<List<Int>> = reverse(all_values)
+let ordered: List<Int> = sorted([3, 1, 2])
+let parts: List<String> = split("a,b", ",")
+let joined: String = join(parts, ";")
+"#
+        ).is_ok());
+
+        let bad_key = checked(
+            r#"let mapping: Dict<String, Int> = {"a": 1}
+let result = remove(mapping, 1)
+"#
+        ).unwrap_err();
+        assert!(bad_key.iter().any(|error| error.message.contains("remove() key type mismatch")));
+
+        let bad_join = checked(
+            r#"let result = join([1, 2], ",")
+"#
+        ).unwrap_err();
+        assert!(bad_join.iter().any(|error| error.message.contains("join() list type mismatch")));
     }
 
     #[test]

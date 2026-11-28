@@ -173,7 +173,7 @@ function first(items: List<String>) -> String:
     return items[0]
 ```
 
-The checker preserves these types through variable bindings, function parameters and returns, indexing, iteration, and supported collection built-ins such as `push()`, `pop()`, `keys()`, and `remove()`. It reports incompatible literal elements, function arguments/returns, indexed assignments, and built-in collection values.
+The checker preserves these types through variable bindings, function parameters and returns, deeply nested indexing and indexed mutation, iteration, and collection built-ins. `push()` and `pop()` preserve list element types; `keys()`, `values()`, `has_key()`, and `remove()` validate dictionary key/value types and expose their result types; `sorted()` and `reverse()` preserve supported sequence element types. String `split()` and `join()` are also checked as `List<String>` and `String` operations. Built-in argument counts and relevant argument types are checked against runtime contracts.
 
 Nested generic collection annotations are supported recursively, including `List<List<Int>>`, `Dict<String, List<Int>>`, and tuples containing nested collection types. The checker preserves nested types through indexing, function parameters and returns, and compatibility checks. Legacy unparameterized `List`, `Dict`, and `Tuple` annotations remain accepted for compatibility. These are static diagnostics; the runtime collection representation remains the existing list/dictionary/tuple value model.
 
