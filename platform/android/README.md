@@ -80,6 +80,48 @@ override fun onDestroy() {
 
 The callback receives frame dimensions, rotation, timestamp, row stride, pixel stride, and a copied luminance plane. CameraX uses `STRATEGY_KEEP_ONLY_LATEST`; every `ImageProxy` is closed by the analyzer, and only the two use cases owned by this class are unbound. The host remains responsible for deciding what to do with frame data and for providing a visible preview surface.
 
+### Consume camera frames through the bounded Mosh host session
+
+For hosts that want to hand frames to their own worker or application logic, use
+`MoshCameraSession`. It connects the CameraX analyzer callback to a bounded,
+thread-safe queue of copied luminance frames:
+
+~~~kotlin
+private lateinit var cameraSession: MoshCameraSession
+
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    val preview = PreviewView(this)
+    setContentView(preview)
+
+    cameraSession = MoshCameraSession(
+        activity = this,
+        lifecycleOwner = this,
+        previewView = preview,
+        queueCapacity = 3,
+        onError = { error -> android.util.Log.e("MoshCamera", "Camera error", error) }
+    )
+    cameraSession.start()
+}
+
+// Run this on a background worker, never on the UI thread:
+val frame = cameraSession.pollFrame(100, TimeUnit.MILLISECONDS)
+if (frame != null) {
+    // Process frame.luma using width, height, rowStride and pixelStride.
+    // droppedFrameCount() reports consumer backpressure.
+}
+
+override fun onDestroy() {
+    cameraSession.close()
+    super.onDestroy()
+}
+~~~
+
+The queue drops its oldest pending frame when full and counts every drop. Its
+capacity is configurable and defaults to three frames. Closing the session stops
+CameraX and clears pending frames. The caller must keep frame processing off the
+Android main thread and close the session with its Activity lifecycle.
+
 ## Current implementation boundaries
 
 - Implemented in this Android library: CameraX capability check, runtime CAMERA permission request, back/front lens selection, preview, bounded latest-frame analysis, copied luma-plane delivery, lifecycle pause/restart, and explicit close.
