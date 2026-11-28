@@ -1350,7 +1350,7 @@ mod tests {
         let bad_key = checked(
             "mut scores = {}\nscores[\"alice\"] = 10\nscores[1] = 20\n"
         ).unwrap_err();
-        assert!(bad_key.iter().any(|error| error.message.contains("dictionary key assignment type mismatch")));
+        assert!(bad_key.iter().any(|error| error.message.contains("dictionary key type mismatch")));
 
         assert!(checked(
             "mut scores: Dict<String, Int> = {}\nscores[\"alice\"] = 10\n"
