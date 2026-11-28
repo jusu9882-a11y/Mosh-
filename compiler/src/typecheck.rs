@@ -251,53 +251,6 @@ impl Checker {
         }
     }
 
-    fn validate_generic_initializer(&mut self, syntax: &TypeExpr, initializer: &Expr) {
-        let Some((base, rest)) = syntax.name.split_once('<') else { return; };
-        let Some(arguments) = rest.strip_suffix('>') else { return; };
-        let arguments = arguments.split(',').collect::<Vec<_>>();
-        match (base, initializer) {
-            ("List", Expr::List { elements, .. }) if arguments.len() == 1 => {
-                let expected = Type::from_name(arguments[0]).unwrap_or(Type::Unknown);
-                for element in elements {
-                    let actual = self.expression(element);
-                    self.expect_type(actual, expected, expr_span(element), "list element type mismatch");
-                }
-            }
-            ("Dict", Expr::Dict { entries, .. }) if arguments.len() == 2 => {
-                let expected_key = Type::from_name(arguments[0]).unwrap_or(Type::Unknown);
-                let expected_value = Type::from_name(arguments[1]).unwrap_or(Type::Unknown);
-                for (key, value) in entries {
-                    let actual_key = self.expression(key);
-                    let actual_value = self.expression(value);
-                    self.expect_type(actual_key, expected_key, expr_span(key), "dictionary key type mismatch");
-                    self.expect_type(actual_value, expected_value, expr_span(value), "dictionary value type mismatch");
-                }
-            }
-            ("Tuple", Expr::Tuple { elements, .. }) => {
-                if elements.len() != arguments.len() {
-                    self.error(
-                        format!("tuple type expects {} element(s), found {}", arguments.len(), elements.len()),
-                        expr_span(initializer),
-                    );
-                }
-                for (index, element) in elements.iter().enumerate() {
-                    if let Some(argument) = arguments.get(index) {
-                        let expected = Type::from_name(argument).unwrap_or(Type::Unknown);
-                        let actual = self.expression(element);
-                        self.expect_type(actual, expected, expr_span(element), &format!("tuple element {} type mismatch", index + 1));
-                    }
-                }
-            }
-            ("List" | "Dict" | "Tuple", _) => {
-                self.error(
-                    format!("generic {base} annotation requires a matching collection literal initializer in this checker version"),
-                    expr_span(initializer),
-                );
-            }
-            _ => {}
-        }
-    }
-
     fn lookup(&self, name: &str) -> Option<Variable> {
         self.scopes
             .iter()
@@ -350,7 +303,7 @@ impl Checker {
                     .unwrap_or(Type::Unit);
                 let signature = self.functions.get(name).cloned();
                 self.push_scope();
-                self.return_types.push(result);
+                self.return_types.push(result.clone());
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
                         if let Some(sig) = &signature {
@@ -393,14 +346,11 @@ impl Checker {
             } => {
                 let annotation = ty.as_ref().and_then(|syntax| self.resolve_type(syntax));
                 let inferred = value.as_ref().map(|expr| self.expression(expr));
-                if let (Some(syntax), Some(initializer)) = (ty.as_ref(), value.as_ref()) {
-                    self.validate_generic_initializer(syntax, initializer);
-                }
                 let final_type = match (annotation, inferred) {
                     (Some(expected), Some(actual)) => {
                         self.expect_type(
                             actual,
-                            expected,
+                            expected.clone(),
                             value.as_ref().map(expr_span).unwrap_or(*span),
                             "initializer type mismatch",
                         );
