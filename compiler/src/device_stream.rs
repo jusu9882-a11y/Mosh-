@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn rejects_zero_capacity() {
-        assert_eq!(BoundedQueue::<u8>::new(0).unwrap_err(), QueueConfigError::ZeroCapacity);
+        assert!(matches!(BoundedQueue::<u8>::new(0), Err(QueueConfigError::ZeroCapacity)));
     }
 
     #[test]
