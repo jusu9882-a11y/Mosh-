@@ -4,15 +4,18 @@ use std::fmt;
 use crate::lexer::{Span, TokenKind};
 use crate::parser::{Expr, Program, Stmt, TypeExpr};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Type {
     Int,
     Float,
     Bool,
     String,
     List,
+    ListOf(Box<Type>),
     Dict,
+    DictOf(Box<Type>, Box<Type>),
     Tuple,
+    TupleOf(Vec<Type>),
     Unit,
     Unknown,
 }
@@ -35,17 +38,27 @@ impl Type {
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Int => "Int",
-            Self::Float => "Float",
-            Self::Bool => "Bool",
-            Self::String => "String",
-            Self::List => "List",
-            Self::Dict => "Dict",
-            Self::Tuple => "Tuple",
-            Self::Unit => "Unit",
-            Self::Unknown => "an unknown type",
-        })
+        match self {
+            Self::Int => f.write_str("Int"),
+            Self::Float => f.write_str("Float"),
+            Self::Bool => f.write_str("Bool"),
+            Self::String => f.write_str("String"),
+            Self::List => f.write_str("List"),
+            Self::ListOf(element) => write!(f, "List<{element}>"),
+            Self::Dict => f.write_str("Dict"),
+            Self::DictOf(key, value) => write!(f, "Dict<{key}, {value}>"),
+            Self::Tuple => f.write_str("Tuple"),
+            Self::TupleOf(elements) => {
+                f.write_str("Tuple<")?;
+                for (index, element) in elements.iter().enumerate() {
+                    if index > 0 { f.write_str(", ")?; }
+                    write!(f, "{element}")?;
+                }
+                f.write_str(">")
+            }
+            Self::Unit => f.write_str("Unit"),
+            Self::Unknown => f.write_str("an unknown type"),
+        }
     }
 }
 
@@ -72,7 +85,7 @@ struct FunctionType {
     result: Type,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Variable {
     ty: Type,
     mutable: bool,
@@ -150,6 +163,19 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
     }
 }
 
+fn type_compatible(actual: &Type, expected: &Type) -> bool {
+    if actual == &Type::Unknown || actual == expected { return true; }
+    match (actual, expected) {
+        (Type::ListOf(_), Type::List) | (Type::DictOf(_, _), Type::Dict) | (Type::TupleOf(_), Type::Tuple) => true,
+        (Type::ListOf(actual), Type::ListOf(expected)) => type_compatible(actual, expected),
+        (Type::DictOf(actual_key, actual_value), Type::DictOf(expected_key, expected_value)) =>
+            type_compatible(actual_key, expected_key) && type_compatible(actual_value, expected_value),
+        (Type::TupleOf(actual), Type::TupleOf(expected)) =>
+            actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, e)| type_compatible(a, e)),
+        _ => false,
+    }
+}
+
 impl Checker {
     fn push_scope(&mut self) {
         self.scopes.push(Scope::default());
@@ -199,16 +225,30 @@ impl Checker {
             self.error("Tuple requires at least one element type argument", syntax.span);
             return None;
         }
+        let mut resolved = Vec::with_capacity(args.len());
         for argument in &args {
-            if Type::from_name(argument).is_none() || matches!(*argument, "List" | "Dict" | "Tuple") {
+            let Some(argument_type) = Type::from_name(argument) else {
+                self.error(
+                    format!("unsupported or unknown generic type argument '{argument}'; nested collection types are not supported yet"),
+                    syntax.span,
+                );
+                return None;
+            };
+            if matches!(argument_type, Type::List | Type::Dict | Type::Tuple) {
                 self.error(
                     format!("unsupported or unknown generic type argument '{argument}'; nested collection types are not supported yet"),
                     syntax.span,
                 );
                 return None;
             }
+            resolved.push(argument_type);
         }
-        Some(ty)
+        match ty {
+            Type::List => Some(Type::ListOf(Box::new(resolved.remove(0)))),
+            Type::Dict => Some(Type::DictOf(Box::new(resolved.remove(0)), Box::new(resolved.remove(0)))),
+            Type::Tuple => Some(Type::TupleOf(resolved)),
+            other => Some(other),
+        }
     }
 
     fn validate_generic_initializer(&mut self, syntax: &TypeExpr, initializer: &Expr) {
@@ -262,7 +302,7 @@ impl Checker {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.variables.get(name).copied())
+            .find_map(|scope| scope.variables.get(name).cloned())
     }
 
     fn define(&mut self, name: &str, variable: Variable, span: Span) {
@@ -284,7 +324,7 @@ impl Checker {
     }
 
     fn expect_type(&mut self, actual: Type, expected: Type, span: Span, context: &str) {
-        if actual != Type::Unknown && actual != expected {
+        if !type_compatible(&actual, &expected) {
             self.error(
                 format!("{context}: expected {expected}, found {actual}"),
                 span,
@@ -314,7 +354,7 @@ impl Checker {
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
                         if let Some(sig) = &signature {
-                            if sig.parameters.get(index).copied() != Some(ty) {
+                            if sig.parameters.get(index).cloned() != Some(ty) {
                                 self.error(
                                     format!(
                                         "internal signature mismatch for parameter '{}'",
@@ -384,7 +424,7 @@ impl Checker {
                     .as_ref()
                     .map(|expr| self.expression(expr))
                     .unwrap_or(Type::Unit);
-                if let Some(expected) = self.return_types.last().copied() {
+                if let Some(expected) = self.return_types.last().cloned() {
                     self.expect_type(actual, expected, *span, "return type mismatch");
                 }
             }
@@ -630,7 +670,7 @@ impl Checker {
                         }
                         for (index, argument) in arguments.iter().enumerate() {
                             let actual = self.expression(argument);
-                            if let Some(expected) = signature.parameters.get(index).copied() {
+                            if let Some(expected) = signature.parameters.get(index).cloned() {
                                 self.expect_type(
                                     actual,
                                     expected,
