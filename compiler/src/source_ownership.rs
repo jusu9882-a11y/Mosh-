@@ -23,18 +23,12 @@ enum ValueKind { Copy, Owned }
 struct Analyzer {
     state: OwnershipState,
     scopes: Vec<HashMap<String, ValueKind>>,
-    functions: HashMap<String, usize>,
     errors: Vec<SourceOwnershipError>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
     let mut analyzer = Analyzer::default();
     analyzer.scopes.push(HashMap::new());
-    for statement in &program.statements {
-        if let Stmt::Function { name, params, .. } = statement {
-            analyzer.functions.insert(name.clone(), params.len());
-        }
-    }
     for statement in &program.statements {
         analyzer.statement(statement);
     }
@@ -76,7 +70,11 @@ impl Analyzer {
                 }
             }
         } else {
-            self.read_expression(expr);
+            match expr {
+                Expr::List { elements, .. } | Expr::Tuple { elements, .. } => { for element in elements { self.transfer(element); } },
+                Expr::Dict { entries, .. } => for (key, value) in entries { self.transfer(key); self.transfer(value); },
+                _ => self.read_expression(expr),
+            }
         }
     }
 
@@ -92,7 +90,20 @@ impl Analyzer {
             Expr::Binary { left, right, .. } => { self.read_expression(left); self.read_expression(right); }
             Expr::Call { callee, arguments, .. } => {
                 self.read_expression(callee);
-                for argument in arguments { self.read_expression(argument); }
+                let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name));
+                let mut active_borrows = Vec::new();
+                for argument in arguments {
+                    if builtin { self.read_expression(argument); continue; }
+                    if let Expr::Unary { operator: crate::lexer::TokenKind::Ampersand, operand, .. } = argument {
+                        if let Some(place) = Self::place(operand) {
+                            match self.state.borrow(place, BorrowKind::Shared) {
+                                Ok(id) => active_borrows.push(id),
+                                Err(error) => self.error(error.to_string(), expr_span(argument)),
+                            }
+                        } else { self.error("shared borrow requires a named place", expr_span(argument)); }
+                    } else { self.transfer(argument); }
+                }
+                for borrow in active_borrows { let _ = self.state.release(borrow); }
             }
             Expr::List { elements, .. } | Expr::Tuple { elements, .. } => {
                 for element in elements { self.read_expression(element); }
