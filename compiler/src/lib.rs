@@ -4,6 +4,7 @@
 //! itself does not assume that a platform or hardware resource is available.
 
 pub mod android_backend;
+pub mod builtins;
 pub mod device;
 pub mod device_stream;
 pub mod ffi;
