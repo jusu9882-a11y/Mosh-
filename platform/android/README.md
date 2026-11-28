@@ -37,7 +37,7 @@ The expected output is placed under `platform/android/src/main/jniLibs/arm64-v8a
 
 ## Use the Mosh runtime
 
-Include `MoshRuntime.kt` and `AndroidDeviceHost.kt` in the package `com.jusu.mosh`, package the matching native library in `jniLibs`, then:
+Include the Android library and the matching native library in your application:
 
 ~~~kotlin
 MoshRuntime(applicationContext).use { runtime ->
@@ -47,85 +47,52 @@ MoshRuntime(applicationContext).use { runtime ->
 
 `eval` returns the C ABI JSON envelope as a string. Calls on one runtime instance are serialized, and closing the wrapper releases the native runtime handle.
 
-## Use CameraX from an Android host
+## Attach and consume camera frames
 
-The `CameraXDevice` class is a real CameraX preview and image-analysis session. Create it from an Activity before its lifecycle reaches STARTED, pass a `PreviewView`, and call `open()`. The class registers a runtime CAMERA permission launcher, binds preview and analysis use cases to the supplied lifecycle, and closes its resources when the lifecycle is destroyed.
+The runtime can own an Activity-scoped CameraX session. Attach it on the Android main thread before the Activity reaches STARTED, then start it. Frame polling must happen on a background worker:
 
 ~~~kotlin
-private lateinit var camera: CameraXDevice
+private lateinit var mosh: MoshRuntime
 
 override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val preview = PreviewView(this)
     setContentView(preview)
 
-    camera = CameraXDevice(
-        activity = this,
-        lifecycleOwner = this,
-        previewView = preview,
-        onFrame = { frame ->
-            // frame.luma is a copied Y (luminance) plane.
-            // rowStride and pixelStride describe its memory layout.
-        },
-        onError = { error -> android.util.Log.e("MoshCamera", "Camera error", error) }
-    )
-    camera.open(CameraXDevice.Lens.BACK)
-}
-
-override fun onDestroy() {
-    camera.close()
-    super.onDestroy()
-}
-~~~
-
-The callback receives frame dimensions, rotation, timestamp, row stride, pixel stride, and a copied luminance plane. CameraX uses `STRATEGY_KEEP_ONLY_LATEST`; every `ImageProxy` is closed by the analyzer, and only the two use cases owned by this class are unbound. The host remains responsible for deciding what to do with frame data and for providing a visible preview surface.
-
-### Consume camera frames through the bounded Mosh host session
-
-For hosts that want to hand frames to their own worker or application logic, use
-`MoshCameraSession`. It connects the CameraX analyzer callback to a bounded,
-thread-safe queue of copied luminance frames:
-
-~~~kotlin
-private lateinit var cameraSession: MoshCameraSession
-
-override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-    val preview = PreviewView(this)
-    setContentView(preview)
-
-    cameraSession = MoshCameraSession(
+    mosh = MoshRuntime(applicationContext)
+    mosh.attachCamera(
         activity = this,
         lifecycleOwner = this,
         previewView = preview,
         queueCapacity = 3,
-        onError = { error -> android.util.Log.e("MoshCamera", "Camera error", error) }
+        onError = { error ->
+            android.util.Log.e("MoshCamera", "Camera error", error)
+        }
     )
-    cameraSession.start()
+    mosh.startCamera(CameraXDevice.Lens.BACK)
 }
 
-// Run this on a background worker, never on the UI thread:
-val frame = cameraSession.pollFrame(100, TimeUnit.MILLISECONDS)
+// On a background executor/coroutine:
+val frame = mosh.pollCameraFrame(100, TimeUnit.MILLISECONDS)
 if (frame != null) {
-    // Process frame.luma using width, height, rowStride and pixelStride.
-    // droppedFrameCount() reports consumer backpressure.
+    // frame.luma is a copied Y (luminance) plane.
+    // Use width, height, rotationDegrees, timestampNanos,
+    // rowStride and pixelStride when processing its bytes.
+    // cameraDroppedFrameCount() reports consumer backpressure.
 }
 
 override fun onDestroy() {
-    cameraSession.close()
+    mosh.close() // also detaches and closes CameraX
     super.onDestroy()
 }
 ~~~
 
-The queue drops its oldest pending frame when full and counts every drop. Its
-capacity is configurable and defaults to three frames. Closing the session stops
-CameraX and clears pending frames. The caller must keep frame processing off the
-Android main thread and close the session with its Activity lifecycle.
+Use `detachCamera()` when the host no longer needs camera access but wants to keep the interpreter alive. Reattach with a valid Activity and PreviewView when needed. The queue is bounded, drops its oldest pending frame under backpressure, and reports the number dropped.
 
 ## Current implementation boundaries
 
-- Implemented in this Android library: CameraX capability check, runtime CAMERA permission request, back/front lens selection, preview, bounded latest-frame analysis, copied luma-plane delivery, lifecycle pause/restart, and explicit close.
-- The CameraX session is currently a Kotlin host API. It is **not yet exposed as `device.camera.*` Mosh expressions**; the current JNI evaluator is synchronous and needs an explicit native-to-host asynchronous resource bridge before that can be done safely.
+- Implemented in this Android library: CameraX capability check, runtime CAMERA permission request, back/front lens selection, preview, bounded latest-frame analysis, copied luma-plane delivery, lifecycle pause/restart, explicit close, and a `MoshRuntime` host API to attach/start/poll/detach the camera.
+- Camera frames are currently exposed to Android/Kotlin host code, **not yet as `device.camera.*` Mosh expressions**. The synchronous Rust evaluator still needs an explicit native resource and frame-transfer API before Mosh source can safely consume image data.
 - Android framework battery telemetry is available through `AndroidDeviceHost` and the JNI backend.
 - The default Rust backend reads Linux/Android procfs/sysfs memory, CPU, and storage telemetry where the process has access.
 - Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, and other hardware adapters are not implemented yet.
