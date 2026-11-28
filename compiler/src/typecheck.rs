@@ -1252,16 +1252,28 @@ mod tests {
     #[test]
     fn infers_generic_dictionary_and_sequence_builtin_results() {
         assert!(checked(
-            "let mapping: Dict<String, List<Int>> = {\"scores\": [3, 4]}\nlet all_keys: List<String> = keys(mapping)\nlet all_values: List<List<Int>> = values(mapping)\nlet present: Bool = has_key(mapping, \"scores\")\nlet removed: List<Int> = remove(mapping, \"scores\")\nlet reversed: List<List<Int>> = reverse(all_values)\nlet ordered: List<Int> = sorted([3, 1, 2])\nlet parts: List<String> = split(\"a,b\", \",")\nlet joined: String = join(parts, \";\")\n"
+            r#"let mapping: Dict<String, List<Int>> = {"scores": [3, 4]}
+let all_keys: List<String> = keys(mapping)
+let all_values: List<List<Int>> = values(mapping)
+let present: Bool = has_key(mapping, "scores")
+let removed: List<Int> = remove(mapping, "scores")
+let reversed: List<List<Int>> = reverse(all_values)
+let ordered: List<Int> = sorted([3, 1, 2])
+let parts: List<String> = split("a,b", ",")
+let joined: String = join(parts, ";")
+"#
         ).is_ok());
 
         let bad_key = checked(
-            "let mapping: Dict<String, Int> = {\"a\": 1}\nlet result = remove(mapping, 1)\n"
+            r#"let mapping: Dict<String, Int> = {"a": 1}
+let result = remove(mapping, 1)
+"#
         ).unwrap_err();
         assert!(bad_key.iter().any(|error| error.message.contains("remove() key type mismatch")));
 
         let bad_join = checked(
-            "let result = join([1, 2], \",")\n"
+            r#"let result = join([1, 2], ",")
+"#
         ).unwrap_err();
         assert!(bad_join.iter().any(|error| error.message.contains("join() list type mismatch")));
     }
