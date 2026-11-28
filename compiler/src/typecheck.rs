@@ -736,7 +736,7 @@ impl Checker {
                     span: callee_span,
                 } = callee.as_ref()
                 {
-                    if matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir") {
+                    if matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir" | "path_join" | "current_dir" | "absolute_path" | "is_dir" | "is_file" | "file_size" | "list_dir" | "range" | "sum" | "sqrt" | "pow" | "min" | "max" | "round" | "int" | "type") {
                         let argument_types = arguments.iter().map(|argument| self.expression(argument)).collect::<Vec<_>>();
                         let arity = |checker: &mut Checker, expected: usize| {
                             if arguments.len() != expected {
@@ -897,6 +897,43 @@ impl Checker {
                                 Type::Unit
                             }
                             "create_dir" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "create_dir() path type mismatch"); } Type::Unit }
+                            "path_join" => {
+                                if arguments.is_empty() { self.error("path_join() expects at least one argument", *span); }
+                                for actual in &argument_types { self.expect_type(actual.clone(), Type::String, *span, "path_join() arguments must be String"); }
+                                Type::String
+                            }
+                            "current_dir" => { arity(self, 0); Type::String }
+                            "absolute_path" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "absolute_path() path type mismatch"); } Type::String }
+                            "is_dir" | "is_file" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "path predicate argument type mismatch"); } Type::Bool }
+                            "file_size" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "file_size() path type mismatch"); } Type::Int }
+                            "list_dir" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "list_dir() path type mismatch"); } Type::ListOf(Box::new(Type::String)) }
+                            "range" => {
+                                if arguments.is_empty() || arguments.len() > 3 { self.error("range() expects one to three arguments", *span); }
+                                for actual in &argument_types { self.expect_type(actual.clone(), Type::Int, *span, "range() arguments must be Int"); }
+                                Type::ListOf(Box::new(Type::Int))
+                            }
+                            "sum" => { arity(self, 1); Type::Unknown }
+                            "sqrt" => {
+                                arity(self, 1);
+                                if let Some(actual) = argument_types.first() {
+                                    if !matches!(actual, Type::Int | Type::Float | Type::Unknown) {
+                                        self.error(format!("sqrt() argument must be numeric, found {actual}"), *span);
+                                    }
+                                }
+                                Type::Float
+                            }
+                            "pow" => {
+                                arity(self, 2);
+                                for actual in &argument_types {
+                                    if !matches!(actual, Type::Int | Type::Float | Type::Unknown) {
+                                        self.error(format!("pow() arguments must be numeric, found {actual}"), *span);
+                                    }
+                                }
+                                Type::Float
+                            }
+                            "min" | "max" => { if arguments.is_empty() { self.error(format!("{name}() expects at least one argument",), *span); } Type::Unknown }
+                            "round" | "int" => { arity(self, 1); Type::Int }
+                            "type" => { arity(self, 1); Type::String }
                             "file_exists" => { arity(self, 1); if let Some(actual) = argument_types.first() { self.expect_type(actual.clone(), Type::String, *span, "file_exists() path type mismatch"); } Type::Bool }
                             "upper" | "lower" | "trim" | "trim_start" | "trim_end" => {
                                 arity(self, 1);
