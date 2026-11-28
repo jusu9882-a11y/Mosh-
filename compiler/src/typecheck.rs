@@ -1080,9 +1080,9 @@ mod tests {
     #[test]
     fn propagates_generic_types_through_collection_builtins_and_loops() {
         assert!(checked(
-            "let mut values: List<Int> = [1]\\npush(values, 2)\\nlet last: Int = pop(values)\\nfor item in values:\\n    let checked_item: Int = item\\nlet mapping: Dict<String, Int> = {\\\"a\\\": 1}\\nlet all_keys: List<String> = keys(mapping)\\nlet removed: Int = remove(mapping, \\\"a\\\")\\n"
+            "let mut values: List<Int> = [1]\npush(values, 2)\nlet last: Int = pop(values)\nfor item in values:\n    let checked_item: Int = item\nlet mapping: Dict<String, Int> = {\"a\": 1}\nlet all_keys: List<String> = keys(mapping)\nlet removed: Int = remove(mapping, \"a\")\n"
         ).is_ok());
-        let bad_push = checked("let mut values: List<Int> = [1]\\npush(values, \\\"bad\\\")\\n").unwrap_err();
+        let bad_push = checked("let mut values: List<Int> = [1]\npush(values, \"bad\")\n").unwrap_err();
         assert!(bad_push.iter().any(|e| e.message.contains("push() value type mismatch")));
     }
 
