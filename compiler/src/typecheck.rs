@@ -737,13 +737,21 @@ impl Checker {
                             "sorted" | "reverse" => {
                                 arity(self, 1);
                                 match argument_types.first() {
-                                    Some(Type::ListOf(element)) => Type::ListOf(element.clone()),
+                                    Some(Type::ListOf(element)) => {
+                                        if name == "sorted" && !matches!(element.as_ref(), Type::Int | Type::Float | Type::String | Type::Unknown) {
+                                            self.error(format!("sorted() elements must be numeric or String, found {element}"), *span);
+                                        }
+                                        Type::ListOf(element.clone())
+                                    }
                                     Some(Type::TupleOf(elements)) => {
                                         let element = elements.first().cloned().unwrap_or(Type::Unknown);
                                         if elements.iter().any(|item| !type_compatible(item, &element) || !type_compatible(&element, item)) {
-                                            self.error(format!("{name}() requires a homogeneous tuple"), *span);
+                                            if name == "sorted" { self.error("sorted() requires a homogeneous tuple", *span); }
                                         }
-                                        Type::ListOf(Box::new(element))
+                                        if name == "sorted" && !matches!(element, Type::Int | Type::Float | Type::String | Type::Unknown) {
+                                            self.error(format!("sorted() elements must be numeric or String, found {element}"), *span);
+                                        }
+                                        Type::ListOf(Box::new(if elements.iter().all(|item| item == &element) { element } else { Type::Unknown }))
                                     }
                                     Some(Type::String) if name == "reverse" => Type::String,
                                     Some(Type::List) | Some(Type::Tuple) => Type::List,
@@ -769,7 +777,8 @@ impl Checker {
                                 Type::String
                             }
                             "len" => { arity(self, 1); Type::Int }
-                            "input" | "read_text" => { arity(self, 1); Type::String }
+                            "input" => { if arguments.len() > 1 { self.error(format!("input() accepts zero or one argument, found {}", arguments.len()), *span); } if let Some(prompt) = argument_types.first() { self.expect_type(prompt.clone(), Type::String, *span, "input() prompt type mismatch"); } Type::String }
+                            "read_text" => { arity(self, 1); if let Some(path) = argument_types.first() { self.expect_type(path.clone(), Type::String, *span, "read_text() path type mismatch"); } Type::String }
                             "print" => Type::Unit,
                             "write_text" | "append_text" => {
                                 arity(self, 2);
