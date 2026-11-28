@@ -473,17 +473,29 @@ impl Checker {
                 span,
             } => {
                 let iterable_type = self.expression(iterable);
-                if !matches!(iterable_type, Type::List | Type::Tuple | Type::Dict | Type::String | Type::Unknown) {
-                    self.error(
-                        format!("for loop requires a List, Tuple, Dict, or String iterable, found {iterable_type}"),
-                        expr_span(iterable),
-                    );
-                }
+                let loop_type = match iterable_type {
+                    Type::ListOf(element) => *element,
+                    Type::DictOf(key, _) => *key,
+                    Type::TupleOf(elements) => {
+                        if let Some(first) = elements.first() {
+                            if elements.iter().all(|element| element == first) { first.clone() } else { Type::Unknown }
+                        } else { Type::Unknown }
+                    }
+                    Type::String => Type::String,
+                    Type::List | Type::Tuple | Type::Dict | Type::Unknown => Type::Unknown,
+                    other => {
+                        self.error(
+                            format!("for loop requires a List, Tuple, Dict, or String iterable, found {other}"),
+                            expr_span(iterable),
+                        );
+                        Type::Unknown
+                    }
+                };
                 self.push_scope();
                 self.define(
                     name,
                     Variable {
-                        ty: Type::Unknown,
+                        ty: loop_type,
                         mutable: false,
                     },
                     *span,
@@ -601,7 +613,7 @@ impl Checker {
                 let operand_type = self.expression(operand);
                 match operator {
                     TokenKind::Minus
-                        if matches!(operand_type, Type::Int | Type::Float | Type::Unknown) =>
+                        if matches!(&operand_type, Type::Int | Type::Float | Type::Unknown) =>
                     {
                         operand_type
                     }
@@ -779,7 +791,7 @@ impl Checker {
             | TokenKind::Star
             | TokenKind::Slash
             | TokenKind::Percent => {
-                if lhs == rhs && matches!(lhs, Type::Int | Type::Float) {
+                if lhs == rhs && matches!(&lhs, Type::Int | Type::Float) {
                     lhs
                 } else {
                     self.error(format!("arithmetic operator requires matching numeric types, found {lhs} and {rhs}"), span);
