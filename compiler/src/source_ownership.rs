@@ -4,7 +4,7 @@
 //! bindings, user-function parameters, or return values. Built-ins borrow their
 //! arguments for the duration of the call. An explicit `&value` is a shared
 //! borrow and is valid only as a call argument; references cannot escape calls.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::lexer::Span;
 use crate::ownership::{BorrowKind, OwnershipState, Place};
@@ -23,12 +23,14 @@ enum ValueKind { Copy, Owned }
 struct Analyzer {
     state: OwnershipState,
     scopes: Vec<HashMap<String, ValueKind>>,
+    mutable_scopes: Vec<HashSet<String>>,
     errors: Vec<SourceOwnershipError>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
     let mut analyzer = Analyzer::default();
     analyzer.scopes.push(HashMap::new());
+    analyzer.mutable_scopes.push(HashSet::new());
     for statement in &program.statements {
         analyzer.statement(statement);
     }
@@ -47,6 +49,10 @@ impl Analyzer {
             Expr::Unary { operand, .. } => self.kind_of(operand),
             _ => ValueKind::Copy,
         }
+    }
+
+    fn is_mutable_place(&self, place: &Place) -> bool {
+        self.mutable_scopes.iter().rev().any(|scope| scope.contains(&place.root))
     }
 
     fn place(expr: &Expr) -> Option<Place> {
@@ -87,8 +93,8 @@ impl Analyzer {
         }
         match expr {
             Expr::Unary { operator, operand, span } => {
-                if *operator == crate::lexer::TokenKind::Ampersand {
-                    self.error("shared borrow must be passed directly to a function call", *span);
+                if matches!(operator, crate::lexer::TokenKind::Ampersand | crate::lexer::TokenKind::Mut) {
+                    self.error("borrow must be passed directly to a function call", *span);
                 }
                 self.read_expression(operand);
             },
@@ -99,13 +105,24 @@ impl Analyzer {
                 let mut active_borrows = Vec::new();
                 for argument in arguments {
                     if builtin { self.read_expression(argument); continue; }
-                    if let Expr::Unary { operator: crate::lexer::TokenKind::Ampersand, operand, .. } = argument {
-                        if let Some(place) = Self::place(operand) {
-                            match self.state.borrow(place, BorrowKind::Shared) {
-                                Ok(id) => active_borrows.push(id),
-                                Err(error) => self.error(error.to_string(), expr_span(argument)),
-                            }
-                        } else { self.error("shared borrow requires a named place", expr_span(argument)); }
+                    if let Expr::Unary { operator, operand, .. } = argument {
+                        if *operator == crate::lexer::TokenKind::Ampersand || *operator == crate::lexer::TokenKind::Mut {
+                            if let Some(place) = Self::place(operand) {
+                                let kind = if *operator == crate::lexer::TokenKind::Mut {
+                                    if !self.is_mutable_place(&place) {
+                                        self.error(format!("cannot mutably borrow immutable binding '{}'", place.root), expr_span(argument));
+                                        continue;
+                                    }
+                                    BorrowKind::Exclusive
+                                } else {
+                                    BorrowKind::Shared
+                                };
+                                match self.state.borrow(place, kind) {
+                                    Ok(id) => active_borrows.push(id),
+                                    Err(error) => self.error(error.to_string(), expr_span(argument)),
+                                }
+                            } else { self.error("borrow requires a named place", expr_span(argument)); }
+                        } else { self.transfer(argument); }
                     } else { self.transfer(argument); }
                 }
                 for borrow in active_borrows { let _ = self.state.release(borrow); }
@@ -122,13 +139,16 @@ impl Analyzer {
 
     fn statement(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let { name, mutable, value, .. } => {
                 if let Some(value) = value {
                     let kind = self.kind_of(value);
                     self.transfer(value);
                     self.scopes.last_mut().expect("scope exists").insert(name.clone(), kind);
                 } else {
                     self.scopes.last_mut().expect("scope exists").insert(name.clone(), ValueKind::Copy);
+                }
+                if *mutable {
+                    self.mutable_scopes.last_mut().expect("mutable scope exists").insert(name.clone());
                 }
             }
             Stmt::Assign { target, value, .. } => {
@@ -146,6 +166,7 @@ impl Analyzer {
             Stmt::Raise { value, .. } => self.read_expression(value),
             Stmt::Function { params, body, .. } => {
                 self.scopes.push(HashMap::new());
+                self.mutable_scopes.push(HashSet::new());
                 for parameter in params {
                     let parameter_type = parameter.ty.name.as_str();
                     let kind = if matches!(parameter_type, "String" | "List" | "Dict" | "Tuple")
@@ -163,19 +184,24 @@ impl Analyzer {
                 for child in body { self.statement(child); }
                 self.state = outer_state;
                 self.scopes.pop();
+                self.mutable_scopes.pop();
             }
             Stmt::If { condition, then_body, else_body, .. } => {
                 self.read_expression(condition);
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
+                self.mutable_scopes.push(HashSet::new());
                 for child in then_body { self.statement(child); }
                 self.scopes.pop();
+                self.mutable_scopes.pop();
                 let left = self.state.clone();
                 self.state = before.clone();
                 if let Some(body) = else_body {
                     self.scopes.push(HashMap::new());
+                    self.mutable_scopes.push(HashSet::new());
                     for child in body { self.statement(child); }
                     self.scopes.pop();
+                    self.mutable_scopes.pop();
                 }
                 self.state = OwnershipState::join(&left, &self.state);
             }
@@ -183,23 +209,29 @@ impl Analyzer {
                 self.read_expression(condition);
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
+                self.mutable_scopes.push(HashSet::new());
                 for child in body { self.statement(child); }
                 self.scopes.pop();
+                self.mutable_scopes.pop();
                 self.state = OwnershipState::join(&before, &self.state);
             }
             Stmt::For { name, iterable, body, .. } => {
                 self.read_expression(iterable);
                 self.scopes.push(HashMap::new());
+                self.mutable_scopes.push(HashSet::new());
                 self.scopes.last_mut().unwrap().insert(name.clone(), ValueKind::Copy);
                 for child in body { self.statement(child); }
                 self.scopes.pop();
+                self.mutable_scopes.pop();
             }
             Stmt::Try { body, catch_name, catch_body, .. } => {
                 for child in body { self.statement(child); }
                 self.scopes.push(HashMap::new());
+                self.mutable_scopes.push(HashSet::new());
                 self.scopes.last_mut().unwrap().insert(catch_name.clone(), ValueKind::Copy);
                 for child in catch_body { self.statement(child); }
                 self.scopes.pop();
+                self.mutable_scopes.pop();
             }
             Stmt::Import { .. } | Stmt::Return { value: None, .. } => {}
         }
