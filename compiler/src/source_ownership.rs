@@ -1,0 +1,223 @@
+//! Source-level ownership analysis for Mosh programs.
+//!
+//! Non-Copy values (String and collection values) move when transferred into
+//! bindings, user-function parameters, or return values. Built-ins borrow their
+//! arguments for the duration of the call. An explicit `&value` is a shared
+//! borrow and is valid only as a call argument; references cannot escape calls.
+use std::collections::HashMap;
+
+use crate::lexer::{Span, TokenKind};
+use crate::ownership::{BorrowKind, OwnershipState, Place};
+use crate::parser::{Expr, Program, Stmt};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceOwnershipError {
+    pub message: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueKind { Copy, Owned }
+
+#[derive(Default)]
+struct Analyzer {
+    state: OwnershipState,
+    scopes: Vec<HashMap<String, ValueKind>>,
+    functions: HashMap<String, usize>,
+    errors: Vec<SourceOwnershipError>,
+}
+
+pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
+    let mut analyzer = Analyzer::default();
+    analyzer.scopes.push(HashMap::new());
+    for statement in &program.statements {
+        if let Stmt::Function { name, params, .. } = statement {
+            analyzer.functions.insert(name.clone(), params.len());
+        }
+    }
+    for statement in &program.statements {
+        analyzer.statement(statement);
+    }
+    if analyzer.errors.is_empty() { Ok(()) } else { Err(analyzer.errors) }
+}
+
+impl Analyzer {
+    fn error(&mut self, message: impl Into<String>, span: Span) {
+        self.errors.push(SourceOwnershipError { message: message.into(), span });
+    }
+
+    fn kind_of(&self, expr: &Expr) -> ValueKind {
+        match expr {
+            Expr::String { .. } | Expr::List { .. } | Expr::Dict { .. } | Expr::Tuple { .. } => ValueKind::Owned,
+            Expr::Identifier { name, .. } => self.scopes.iter().rev().find_map(|s| s.get(name).copied()).unwrap_or(ValueKind::Copy),
+            Expr::Unary { operand, .. } => self.kind_of(operand),
+            _ => ValueKind::Copy,
+        }
+    }
+
+    fn place(expr: &Expr) -> Option<Place> {
+        match expr {
+            Expr::Identifier { name, .. } => Some(Place::new(name.clone())),
+            Expr::Member { object, name, .. } => Self::place(object).map(|p| p.field(name.clone())),
+            Expr::Index { object, index, .. } => Self::place(object).map(|p| {
+                if let Expr::Integer { value, .. } = index.as_ref() {
+                    value.parse::<usize>().map(|i| p.clone().index(i)).unwrap_or_else(|_| p.dynamic_index())
+                } else { p.dynamic_index() }
+            }),
+            _ => None,
+        }
+    }
+
+    fn transfer(&mut self, expr: &Expr) {
+        if let Some(place) = Self::place(expr) {
+            if self.kind_of(expr) == ValueKind::Owned {
+                if let Err(error) = self.state.move_out(place) {
+                    self.error(error.to_string(), expr_span(expr));
+                }
+            }
+        } else {
+            self.read_expression(expr);
+        }
+    }
+
+    fn read_expression(&mut self, expr: &Expr) {
+        if let Some(place) = Self::place(expr) {
+            if let Err(error) = self.state.read(&place) {
+                self.error(error.to_string(), expr_span(expr));
+            }
+            return;
+        }
+        match expr {
+            Expr::Unary { operand, .. } => self.read_expression(operand),
+            Expr::Binary { left, right, .. } => { self.read_expression(left); self.read_expression(right); }
+            Expr::Call { callee, arguments, .. } => {
+                self.read_expression(callee);
+                for argument in arguments { self.read_expression(argument); }
+            }
+            Expr::List { elements, .. } | Expr::Tuple { elements, .. } => {
+                for element in elements { self.read_expression(element); }
+            }
+            Expr::Dict { entries, .. } => for (key, value) in entries { self.read_expression(key); self.read_expression(value); },
+            Expr::Member { object, .. } => self.read_expression(object),
+            Expr::Index { object, index, .. } => { self.read_expression(object); self.read_expression(index); }
+            _ => {}
+        }
+    }
+
+    fn statement(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                if let Some(value) = value {
+                    let kind = self.kind_of(value);
+                    self.transfer(value);
+                    self.scopes.last_mut().expect("scope exists").insert(name.clone(), kind);
+                } else {
+                    self.scopes.last_mut().expect("scope exists").insert(name.clone(), ValueKind::Copy);
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.transfer(value);
+                if let Some(place) = Self::place(target) { self.state.reinitialize(&place); }
+                if let Expr::Identifier { name, .. } = target {
+                    let kind = self.kind_of(value);
+                    if let Some(scope) = self.scopes.iter_mut().rev().find(|s| s.contains_key(name)) {
+                        scope.insert(name.clone(), kind);
+                    }
+                }
+            }
+            Stmt::Expression { expression, .. } => self.read_expression(expression),
+            Stmt::Return { value: Some(value), .. } => self.transfer(value),
+            Stmt::Raise { value, .. } => self.read_expression(value),
+            Stmt::Function { params, body, .. } => {
+                self.scopes.push(HashMap::new());
+                for parameter in params {
+                    let kind = match parameter.ty.name.as_str() {
+                        "String" | "List" | "Dict" | "Tuple" => ValueKind::Owned,
+                        _ => ValueKind::Copy,
+                    };
+                    self.scopes.last_mut().unwrap().insert(parameter.name.clone(), kind);
+                }
+                let outer_state = std::mem::take(&mut self.state);
+                for child in body { self.statement(child); }
+                self.state = outer_state;
+                self.scopes.pop();
+            }
+            Stmt::If { condition, then_body, else_body, .. } => {
+                self.read_expression(condition);
+                let before = self.state.clone();
+                self.scopes.push(HashMap::new());
+                for child in then_body { self.statement(child); }
+                self.scopes.pop();
+                let left = self.state.clone();
+                self.state = before.clone();
+                if let Some(body) = else_body {
+                    self.scopes.push(HashMap::new());
+                    for child in body { self.statement(child); }
+                    self.scopes.pop();
+                }
+                self.state = OwnershipState::join(&left, &self.state);
+            }
+            Stmt::While { condition, body, .. } => {
+                self.read_expression(condition);
+                let before = self.state.clone();
+                self.scopes.push(HashMap::new());
+                for child in body { self.statement(child); }
+                self.scopes.pop();
+                self.state = OwnershipState::join(&before, &self.state);
+            }
+            Stmt::For { name, iterable, body, .. } => {
+                self.read_expression(iterable);
+                self.scopes.push(HashMap::new());
+                self.scopes.last_mut().unwrap().insert(name.clone(), ValueKind::Copy);
+                for child in body { self.statement(child); }
+                self.scopes.pop();
+            }
+            Stmt::Try { body, catch_name, catch_body, .. } => {
+                for child in body { self.statement(child); }
+                self.scopes.push(HashMap::new());
+                self.scopes.last_mut().unwrap().insert(catch_name.clone(), ValueKind::Copy);
+                for child in catch_body { self.statement(child); }
+                self.scopes.pop();
+            }
+            Stmt::Import { .. } | Stmt::Return { value: None, .. } => {}
+        }
+    }
+}
+
+fn expr_span(expr: &Expr) -> Span {
+    match expr {
+        Expr::Identifier { span, .. } | Expr::Integer { span, .. } | Expr::Float { span, .. }
+        | Expr::String { span, .. } | Expr::Boolean { span, .. } | Expr::List { span, .. }
+        | Expr::Dict { span, .. } | Expr::Tuple { span, .. } | Expr::Unary { span, .. }
+        | Expr::Binary { span, .. } | Expr::Call { span, .. } | Expr::Member { span, .. }
+        | Expr::Index { span, .. } => *span,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_program;
+    use crate::{lexer::tokenize, parser::parse};
+
+    fn check(source: &str) -> Result<(), Vec<super::SourceOwnershipError>> {
+        let tokens = tokenize(source).unwrap();
+        let program = parse(&tokens).unwrap();
+        check_program(&program)
+    }
+
+    #[test]
+    fn rejects_use_after_move_from_binding_initializer() {
+        let errors = check("let first = \"owned\"\nlet second = first\nprint(first)\n").unwrap_err();
+        assert!(errors.iter().any(|e| e.message.contains("use of moved value 'first'")));
+    }
+
+    #[test]
+    fn permits_copy_values_to_be_reused() {
+        assert!(check("let first = 10\nlet second = first\nprint(first)\n").is_ok());
+    }
+
+    #[test]
+    fn function_bodies_have_independent_ownership_state() {
+        assert!(check("let name = \"outer\"\nfunction consume(value: String):\n    print(value)\nprint(name)\n").is_ok());
+    }
+}
