@@ -1541,15 +1541,15 @@ mod tests {
     #[test]
     fn range_handles_i64_boundary_steps_without_false_overflow() {
         assert_eq!(
-            run("range(9223372036854775806, 9223372036854775807, 2)\\n").unwrap(),
+            run("range(9223372036854775806, 9223372036854775807, 2)\n").unwrap(),
             Value::List(Rc::new(RefCell::new(vec![Value::Integer(i64::MAX - 1)])))
         );
         assert_eq!(
-            run("range(-9223372036854775807, -9223372036854775808, -2)\\n").unwrap(),
+            run("range(-9223372036854775807, -9223372036854775808, -2)\n").unwrap(),
             Value::List(Rc::new(RefCell::new(vec![Value::Integer(i64::MIN + 1)])))
         );
         assert_eq!(
-            run("range(5, -1, -2)\\n").unwrap(),
+            run("range(5, -1, -2)\n").unwrap(),
             Value::List(Rc::new(RefCell::new(vec![
                 Value::Integer(5), Value::Integer(3), Value::Integer(1)
             ])))
@@ -1609,7 +1609,7 @@ mod tests {
 
     #[test]
     fn decodes_string_escapes_and_concatenates() {
-        assert_eq!(run("let name = \"Mo\\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
+        assert_eq!(run("let name = \"Mo\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
     }
 
     #[test]
