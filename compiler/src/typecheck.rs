@@ -1224,6 +1224,40 @@ mod tests {
     }
 
     #[test]
+    fn propagates_nested_types_through_mutations_and_function_returns() {
+        assert!(checked(
+            "function build() -> List<Dict<String, List<Int>>>:\n    return [{\"scores\": [4, 5]}]\nmut records: List<Dict<String, List<Int>>> = build()\npush(records[0][\"scores\"], 6)\nrecords[0][\"scores\"][0] = 7\nlet result: Int = records[0][\"scores\"][2]\n"
+        ).is_ok());
+
+        let bad_push = checked(
+            "mut matrix: List<List<Int>> = [[1]]\npush(matrix[0], \"bad\")\n"
+        ).unwrap_err();
+        assert!(bad_push.iter().any(|error| error.message.contains("push() value type mismatch")));
+
+        let bad_nested_assignment = checked(
+            "mut matrix: List<List<Int>> = [[1]]\nmatrix[0][0] = \"bad\"\n"
+        ).unwrap_err();
+        assert!(bad_nested_assignment.iter().any(|error| error.message.contains("list element assignment type mismatch")));
+    }
+
+    #[test]
+    fn infers_generic_dictionary_and_sequence_builtin_results() {
+        assert!(checked(
+            "let mapping: Dict<String, List<Int>> = {\"scores\": [3, 4]}\nlet all_keys: List<String> = keys(mapping)\nlet all_values: List<List<Int>> = values(mapping)\nlet present: Bool = has_key(mapping, \"scores\")\nlet removed: List<Int> = remove(mapping, \"scores\")\nlet reversed: List<List<Int>> = reverse(all_values)\nlet ordered: List<Int> = sorted([3, 1, 2])\nlet parts: List<String> = split(\"a,b\", \",")\nlet joined: String = join(parts, \";\")\n"
+        ).is_ok());
+
+        let bad_key = checked(
+            "let mapping: Dict<String, Int> = {\"a\": 1}\nlet result = remove(mapping, 1)\n"
+        ).unwrap_err();
+        assert!(bad_key.iter().any(|error| error.message.contains("remove() key type mismatch")));
+
+        let bad_join = checked(
+            "let result = join([1, 2], \",")\n"
+        ).unwrap_err();
+        assert!(bad_join.iter().any(|error| error.message.contains("join() list type mismatch")));
+    }
+
+    #[test]
     fn accepts_for_loops_over_supported_collection_kinds() {
         assert!(checked("for item in [1, 2, 3]:\n    print(item)\nfor key in {\"a\": 1}:\n    print(key)\nfor ch in \"mosh\":\n    print(ch)\n").is_ok());
     }
