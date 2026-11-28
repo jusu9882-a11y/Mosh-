@@ -1544,7 +1544,7 @@ function main():
 
     #[test]
     fn generic_collection_parameters_are_owned_values() {
-        let errors = checked("function consume(items: List<String>):\\n    print(items)\\nlet words: List<String> = [\"one\", \"two\"]\\nconsume(words)\\nprint(words)\\n").unwrap_err();
+        let errors = checked("function consume(items: List<String>):\n    print(items)\nlet words: List<String> = [\"one\", \"two\"]\nconsume(words)\nprint(words)\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'words'")));
     }
 
