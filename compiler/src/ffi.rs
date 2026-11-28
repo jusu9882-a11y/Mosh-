@@ -216,7 +216,7 @@ mod tests {
         let pixels = [10u8, 20, 30, 40];
         // SAFETY: runtime is live and pixels remains readable during submission.
         assert!(unsafe { mosh_runtime_submit_camera_frame(runtime, 2, 2, 0, 500, 2, 1, pixels.as_ptr(), pixels.len()) });
-        let source = CString::new("device.camera.pixel(1, 1)\n").unwrap();
+        let source = CString::new(concat!("device.camera.pixel(1, 1)", "\n")).unwrap();
         // SAFETY: runtime and source are valid for this call.
         let output = unsafe { mosh_runtime_eval(runtime, source.as_ptr()) };
         // SAFETY: output is a valid owned C string from the ABI.
