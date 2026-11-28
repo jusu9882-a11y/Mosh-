@@ -1545,7 +1545,7 @@ mod tests {
             Value::List(Rc::new(RefCell::new(vec![Value::Integer(i64::MAX - 1)])))
         );
         assert_eq!(
-            run("range(-9223372036854775807, -9223372036854775808, -2)\n").unwrap(),
+            run("range(-9223372036854775807, -9223372036854775807 - 1, -2)\n").unwrap(),
             Value::List(Rc::new(RefCell::new(vec![Value::Integer(i64::MIN + 1)])))
         );
         assert_eq!(
