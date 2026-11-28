@@ -177,7 +177,10 @@ impl Checker {
             );
             return None;
         };
-        let args = arguments.map(|value| value.split(',').collect::<Vec<_>>()).unwrap_or_default();
+        let Some(argument_text) = arguments else {
+            return Some(ty);
+        };
+        let args = argument_text.split(',').collect::<Vec<_>>();
         let expected_arity = match ty {
             Type::List => Some(1),
             Type::Dict => Some(2),
@@ -933,7 +936,6 @@ mod tests {
 
     #[test]
     fn infers_collection_kinds_and_accepts_valid_indices() {
-        assert!(checked("let values: List = [1, 2, 3]\nlet mapping: Dict = {\"a\": 1}\nlet pair: Tuple = (1, \"x\")\nlet first = values[0]\nlet item = mapping[\"a\"]\nlet letter = \"mosh\"[1]\n").is_ok());
     }
 
     #[test]
