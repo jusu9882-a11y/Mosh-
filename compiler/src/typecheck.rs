@@ -954,23 +954,23 @@ mod tests {
 
     #[test]
     fn validates_parameterized_collection_literal_annotations() {
-        assert!(checked("let values: List<Int> = [1, 2, 3]\\n").is_ok());
-        assert!(checked("let mapping: Dict<String, Int> = {\\\"a\\\": 1}\\n").is_ok());
-        assert!(checked("let pair: Tuple<Int, String> = (1, \\\"x\\\")\\n").is_ok());
+        assert!(checked("let values: List<Int> = [1, 2, 3]\n").is_ok());
+        assert!(checked("let mapping: Dict<String, Int> = {\"a\": 1}\n").is_ok());
+        assert!(checked("let pair: Tuple<Int, String> = (1, \"x\")\n").is_ok());
 
-        let list_error = checked("let values: List<Int> = [1, \\\"two\\\"]\\n").unwrap_err();
+        let list_error = checked("let values: List<Int> = [1, \"two\"]\n").unwrap_err();
         assert!(list_error.iter().any(|e| e.message.contains("list element type mismatch")));
-        let dict_error = checked("let values: Dict<String, Int> = {\\\"a\\\": \\\"wrong\\\"}\\n").unwrap_err();
+        let dict_error = checked("let values: Dict<String, Int> = {\"a\": \"wrong\"}\n").unwrap_err();
         assert!(dict_error.iter().any(|e| e.message.contains("dictionary value type mismatch")));
-        let tuple_error = checked("let pair: Tuple<Int, String> = (1, 2)\\n").unwrap_err();
+        let tuple_error = checked("let pair: Tuple<Int, String> = (1, 2)\n").unwrap_err();
         assert!(tuple_error.iter().any(|e| e.message.contains("tuple element 2 type mismatch")));
     }
 
     #[test]
     fn rejects_invalid_generic_collection_arities_and_nested_arguments() {
-        assert!(checked("let values: List = [1]\\n").unwrap_err().iter().any(|e| e.message.contains("expects 1 type argument")));
-        assert!(checked("let values: Dict<String> = {}\\n").unwrap_err().iter().any(|e| e.message.contains("expects 2 type arguments")));
-        assert!(checked("let values: List<List> = []\\n").unwrap_err().iter().any(|e| e.message.contains("nested collection types")));
+        assert!(checked("let values: List = [1]\n").unwrap_err().iter().any(|e| e.message.contains("expects 1 type argument")));
+        assert!(checked("let values: Dict<String> = {}\n").unwrap_err().iter().any(|e| e.message.contains("expects 2 type arguments")));
+        assert!(checked("let values: List<List> = []\n").unwrap_err().iter().any(|e| e.message.contains("nested collection types")));
     }
 
     #[test]
