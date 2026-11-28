@@ -89,12 +89,12 @@ impl Analyzer {
     fn transfer(&mut self, expr: &Expr) {
         if let Some(place) = self.place(expr) {
             if let Err(error) = self.state.read(&place) {
-                self.error(error.to_string(), expr_span(expr));
+                self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
                 return;
             }
             if self.kind_of(expr) == ValueKind::Owned {
                 if let Err(error) = self.state.move_out(place) {
-                    self.error(error.to_string(), expr_span(expr));
+                    self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
                 }
             }
         } else {
@@ -109,7 +109,7 @@ impl Analyzer {
     fn read_expression(&mut self, expr: &Expr) {
         if let Some(place) = self.place(expr) {
             if let Err(error) = self.state.read(&place) {
-                self.error(error.to_string(), expr_span(expr));
+                self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
             }
             return;
         }
@@ -132,7 +132,7 @@ impl Analyzer {
                             if let Some(place) = self.place(operand) {
                                 let kind = if *operator == crate::lexer::TokenKind::Mut {
                                     if !self.is_mutable_place(&place) {
-                                        self.error(format!("cannot mutably borrow immutable binding '{}'", place.root), expr_span(argument));
+                                        self.error(format!("cannot mutably borrow immutable binding '{}'", place.root.split('#').next().unwrap_or(&place.root)), expr_span(argument));
                                         continue;
                                     }
                                     BorrowKind::Exclusive
@@ -141,7 +141,7 @@ impl Analyzer {
                                 };
                                 match self.state.borrow(place, kind) {
                                     Ok(id) => active_borrows.push(id),
-                                    Err(error) => self.error(error.to_string(), expr_span(argument)),
+                                    Err(error) => self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(argument)),
                                 }
                             } else { self.error("borrow requires a named place", expr_span(argument)); }
                         } else { self.transfer(argument); }
