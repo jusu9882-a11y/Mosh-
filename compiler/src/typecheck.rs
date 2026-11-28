@@ -702,7 +702,7 @@ impl Checker {
                     Type::TupleOf(elements) => {
                         self.expect_type(index_type.clone(), Type::Int, expr_span(index), "sequence index");
                         if let Expr::Integer { value, .. } = index.as_ref() {
-                            usize::try_from(*value).ok().and_then(|position| elements.get(position).cloned()).unwrap_or(Type::Unknown)
+                            value.parse::<usize>().ok().and_then(|position| elements.get(position).cloned()).unwrap_or(Type::Unknown)
                         } else if let Some(first) = elements.first() {
                             if elements.iter().all(|element| element == first) { first.clone() } else { Type::Unknown }
                         } else { Type::Unknown }
