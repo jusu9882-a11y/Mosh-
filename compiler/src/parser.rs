@@ -606,10 +606,15 @@ impl<'a> Parser<'a> {
                 span: token.span,
             }),
             TokenKind::Minus | TokenKind::Bang | TokenKind::Ampersand | TokenKind::Star => {
+                let operator = if token.kind == TokenKind::Ampersand && self.take(&TokenKind::Mut) {
+                    TokenKind::Mut
+                } else {
+                    token.kind.clone()
+                };
                 let operand = self.expression(8)?;
                 let span = join(token.span, expr_span(&operand));
                 Ok(Expr::Unary {
-                    operator: token.kind,
+                    operator,
                     operand: Box::new(operand),
                     span,
                 })
