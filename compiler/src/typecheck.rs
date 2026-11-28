@@ -551,14 +551,14 @@ impl Checker {
                 for element in elements {
                     let actual = self.expression(element);
                     if actual != Type::Unknown {
-                        if let Some(expected) = element_type {
-                            if expected != actual {
+                        if let Some(expected) = &element_type {
+                            if !type_compatible(&actual, expected) || !type_compatible(expected, &actual) {
                                 self.error(format!("list elements must have one consistent type, found {expected} and {actual}"), expr_span(element));
                             }
                         } else { element_type = Some(actual); }
                     }
                 }
-                Type::List
+                Type::ListOf(Box::new(element_type.unwrap_or(Type::Unknown)))
             }
             Expr::Dict { entries, .. } => {
                 let mut key_type = None;
@@ -567,25 +567,27 @@ impl Checker {
                     let actual_key = self.expression(key);
                     let actual_value = self.expression(value);
                     if actual_key != Type::Unknown {
-                        if let Some(expected) = key_type {
-                            if expected != actual_key {
+                        if let Some(expected) = &key_type {
+                            if !type_compatible(&actual_key, expected) || !type_compatible(expected, &actual_key) {
                                 self.error(format!("dictionary keys must have one consistent type, found {expected} and {actual_key}"), expr_span(key));
                             }
                         } else { key_type = Some(actual_key); }
                     }
                     if actual_value != Type::Unknown {
-                        if let Some(expected) = value_type {
-                            if expected != actual_value {
+                        if let Some(expected) = &value_type {
+                            if !type_compatible(&actual_value, expected) || !type_compatible(expected, &actual_value) {
                                 self.error(format!("dictionary values must have one consistent type, found {expected} and {actual_value}"), expr_span(value));
                             }
                         } else { value_type = Some(actual_value); }
                     }
                 }
-                Type::Dict
+                Type::DictOf(
+                    Box::new(key_type.unwrap_or(Type::Unknown)),
+                    Box::new(value_type.unwrap_or(Type::Unknown)),
+                )
             }
             Expr::Tuple { elements, .. } => {
-                for element in elements { self.expression(element); }
-                Type::Tuple
+                Type::TupleOf(elements.iter().map(|element| self.expression(element)).collect())
             }
             Expr::Identifier { name, .. } => match self.lookup(name) {
                 Some(variable) => variable.ty,
@@ -723,15 +725,35 @@ impl Checker {
                 let object_type = self.expression(object);
                 let index_type = self.expression(index);
                 match object_type {
-                    Type::List | Type::Tuple => {
+                    Type::List => {
                         self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
                         Type::Unknown
+                    }
+                    Type::ListOf(element) => {
+                        self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                        *element
+                    }
+                    Type::Tuple => {
+                        self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
+                        Type::Unknown
+                    }
+                    Type::TupleOf(elements) => {
+                        self.expect_type(index_type.clone(), Type::Int, expr_span(index), "sequence index");
+                        if let Expr::Integer { value, .. } = index.as_ref() {
+                            usize::try_from(*value).ok().and_then(|position| elements.get(position).cloned()).unwrap_or(Type::Unknown)
+                        } else if let Some(first) = elements.first() {
+                            if elements.iter().all(|element| element == first) { first.clone() } else { Type::Unknown }
+                        } else { Type::Unknown }
                     }
                     Type::Dict => {
                         if !matches!(index_type, Type::Int | Type::String | Type::Unknown) {
                             self.error(format!("dictionary index must be Int or String, found {index_type}"), expr_span(index));
                         }
                         Type::Unknown
+                    }
+                    Type::DictOf(key, value) => {
+                        self.expect_type(index_type, *key, expr_span(index), "dictionary key type mismatch");
+                        *value
                     }
                     Type::String => {
                         self.expect_type(index_type, Type::Int, expr_span(index), "string index");
