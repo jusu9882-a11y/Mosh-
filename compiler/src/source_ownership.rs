@@ -93,7 +93,7 @@ impl Analyzer {
                 return;
             }
             if self.kind_of(expr) == ValueKind::Owned {
-                if let Err(error) = self.state.move_out(place) {
+                if let Err(error) = self.state.move_out(place.clone()) {
                     self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
                 }
             }
@@ -139,7 +139,7 @@ impl Analyzer {
                                 } else {
                                     BorrowKind::Shared
                                 };
-                                match self.state.borrow(place, kind) {
+                                match self.state.borrow(place.clone(), kind) {
                                     Ok(id) => active_borrows.push(id),
                                     Err(error) => self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(argument)),
                                 }
