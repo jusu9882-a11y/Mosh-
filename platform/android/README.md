@@ -109,3 +109,18 @@ let center_luma = device.camera.pixel(width / 2, height / 2)
 ```
 
 `frame()` returns width, height, rotation, timestamp, row/pixel strides, and the owned luminance byte plane as integer values. `pixel(x, y)` reads one luminance sample using the validated row/pixel strides and rejects out-of-range coordinates. Calls fail clearly if no frame has arrived yet. The Android host remains responsible for camera permission, lifecycle, and polling.
+
+Vision helpers operate on the latest Rust-owned luminance frame and respect row/pixel strides:
+
+```mosh
+let mask = device.camera.threshold_mask(100)
+let binary = mask["mask"] @ flat row-major 0/1 values
+let objects = device.camera.regions(100, 20)
+for object in objects:
+    print(object["x"], object["y"], object["width"], object["height"], object["area"])
+```
+
+- `threshold_mask(threshold)` returns a dictionary containing frame width/height, the threshold, and a flat row-major mask. A pixel is foreground only when its luminance is strictly greater than the threshold.
+- `regions(threshold, min_area=1)` returns deterministic 4-connected foreground components. Each region reports its top-left `x/y`, bounding-box `width/height`, foreground `area`, and bounding-box center.
+- Both operations reject thresholds outside 0–255 and cap analysis at 1,000,000 visible pixels to bound CPU and memory. Reduce camera analysis resolution for larger frames.
+- Region bounding boxes are pixel-coordinate measurements, not calibrated physical units. Rotation metadata is preserved in the frame but coordinates currently refer to the delivered luma plane before display-orientation transforms.

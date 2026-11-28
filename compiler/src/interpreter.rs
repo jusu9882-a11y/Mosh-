@@ -464,7 +464,7 @@ impl Interpreter {
                         else { Err(self.error(&format!("std.{module} has no function '{name}'"), *span)) }
                     },
                     Value::DeviceModule(module) => {
-                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above"];
+                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above", "threshold_mask", "regions"];
                         if METHODS.contains(&name.as_str()) {
                             Ok(Value::DeviceFunction(module.clone(), name.clone()))
                         } else {
@@ -553,6 +553,80 @@ impl Interpreter {
                 "histogram" => Ok(Value::List(Rc::new(RefCell::new(histogram.unwrap().into_iter().map(Value::Integer).collect())))),
                 _ => unreachable!(),
             };
+        }
+        if module == "camera" && matches!(method, "threshold_mask" | "regions") {
+            let (threshold, min_area) = match (method, args.as_slice()) {
+                ("threshold_mask", [Value::Integer(value)]) if (0..=255).contains(value) => (*value as u8, 1usize),
+                ("threshold_mask", _) => return Err(self.error("device.camera.threshold_mask(threshold) expects exactly one integer from 0 to 255", span)),
+                ("regions", [Value::Integer(value)]) if (0..=255).contains(value) => (*value as u8, 1usize),
+                ("regions", [Value::Integer(value), Value::Integer(area)]) if (0..=255).contains(value) && *area > 0 => (*value as u8, usize::try_from(*area).map_err(|_| self.error("minimum region area is too large", span))?),
+                ("regions", _) => return Err(self.error("device.camera.regions(threshold, min_area=1) expects a threshold from 0 to 255 and an optional positive integer area", span)),
+                _ => unreachable!(),
+            };
+            let frame = self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+                .ok_or_else(|| self.error("no camera frame is available; attach and start the Android camera, then poll a frame first", span))?;
+            let pixel_count = (frame.width as usize).checked_mul(frame.height as usize)
+                .ok_or_else(|| self.error("camera frame dimensions overflow", span))?;
+            const MAX_VISION_PIXELS: usize = 1_000_000;
+            if pixel_count > MAX_VISION_PIXELS {
+                return Err(self.error("camera vision operation exceeds the 1000000-pixel safety limit; reduce analysis resolution", span));
+            }
+            let mut mask = Vec::with_capacity(pixel_count);
+            for y in 0..frame.height as usize {
+                for x in 0..frame.width as usize {
+                    let offset = y.checked_mul(frame.row_stride).and_then(|row| row.checked_add(x.checked_mul(frame.pixel_stride)?))
+                        .ok_or_else(|| self.error("camera pixel offset overflow", span))?;
+                    let pixel = *frame.luma.get(offset).ok_or_else(|| self.error("camera pixel buffer is shorter than its declared layout", span))?;
+                    mask.push(pixel > threshold);
+                }
+            }
+            if method == "threshold_mask" {
+                let values = mask.into_iter().map(|active| Value::Integer(if active { 1 } else { 0 })).collect();
+                return Ok(Value::Dict(Rc::new(RefCell::new(HashMap::from([
+                    ("width".into(), Value::Integer(frame.width as i64)),
+                    ("height".into(), Value::Integer(frame.height as i64)),
+                    ("threshold".into(), Value::Integer(threshold as i64)),
+                    ("mask".into(), Value::List(Rc::new(RefCell::new(values)))),
+                ])))));
+            }
+            let width = frame.width as usize;
+            let height = frame.height as usize;
+            let mut visited = vec![false; pixel_count];
+            let mut components = Vec::new();
+            let mut queue = Vec::new();
+            for start in 0..pixel_count {
+                if !mask[start] || visited[start] { continue; }
+                visited[start] = true;
+                queue.clear();
+                queue.push(start);
+                let mut head = 0usize;
+                let (mut min_x, mut max_x) = (start % width, start % width);
+                let (mut min_y, mut max_y) = (start / width, start / width);
+                while head < queue.len() {
+                    let index = queue[head];
+                    head += 1;
+                    let x = index % width;
+                    let y = index / width;
+                    min_x = min_x.min(x); max_x = max_x.max(x);
+                    min_y = min_y.min(y); max_y = max_y.max(y);
+                    if x > 0 { let n=index-1; if mask[n] && !visited[n] { visited[n]=true; queue.push(n); } }
+                    if x + 1 < width { let n=index+1; if mask[n] && !visited[n] { visited[n]=true; queue.push(n); } }
+                    if y > 0 { let n=index-width; if mask[n] && !visited[n] { visited[n]=true; queue.push(n); } }
+                    if y + 1 < height { let n=index+width; if mask[n] && !visited[n] { visited[n]=true; queue.push(n); } }
+                }
+                let area = queue.len();
+                if area < min_area { continue; }
+                let mut fields = HashMap::new();
+                fields.insert("x".into(), Value::Integer(min_x as i64));
+                fields.insert("y".into(), Value::Integer(min_y as i64));
+                fields.insert("width".into(), Value::Integer((max_x-min_x+1) as i64));
+                fields.insert("height".into(), Value::Integer((max_y-min_y+1) as i64));
+                fields.insert("area".into(), Value::Integer(area as i64));
+                fields.insert("center_x".into(), Value::Float((min_x+max_x) as f64 / 2.0));
+                fields.insert("center_y".into(), Value::Float((min_y+max_y) as f64 / 2.0));
+                components.push(Value::Dict(Rc::new(RefCell::new(fields))));
+            }
+            return Ok(Value::List(Rc::new(RefCell::new(components))));
         }
         if !args.is_empty() {
             return Err(self.error(&format!("device.{module}.{method}() expects no arguments"), span));
@@ -1688,6 +1762,48 @@ message
         assert_eq!(bins.borrow().len(), 256);
         assert_eq!(bins.borrow()[10], Value::Integer(1));
         assert_eq!(bins.borrow()[40], Value::Integer(1));
+    }
+
+    #[test]
+    fn camera_threshold_mask_and_regions_are_stride_aware_and_deterministic() {
+        let mut interpreter = Interpreter::new();
+        interpreter.set_camera_frame(Some(LumaFrame::new(3, 2, 0, 9, 8, 2,
+            vec![0, 255, 90, 255, 90, 255, 255, 255, 90, 255, 0, 255, 0]).unwrap()));
+        let evaluate = |interpreter: &mut Interpreter, source: &str| {
+            let program = parse(&tokenize(source).unwrap()).unwrap();
+            interpreter.execute(&program).unwrap()
+        };
+        let mask = evaluate(&mut interpreter, "device.camera.threshold_mask(50)\n");
+        let Value::Dict(mask) = mask else { panic!("expected threshold mask dictionary"); };
+        assert_eq!(mask.borrow().get("width"), Some(&Value::Integer(3)));
+        assert_eq!(mask.borrow().get("height"), Some(&Value::Integer(2)));
+        let mask_entries = mask.borrow();
+        let Some(Value::List(bits)) = mask_entries.get("mask") else { panic!("expected mask list"); };
+        assert_eq!(*bits.borrow(), vec![Value::Integer(0), Value::Integer(1), Value::Integer(1), Value::Integer(1), Value::Integer(0), Value::Integer(0)]);
+        let regions = evaluate(&mut interpreter, "device.camera.regions(50)\n");
+        let Value::List(regions) = regions else { panic!("expected region list"); };
+        let region_values = regions.borrow();
+        assert_eq!(region_values.len(), 2);
+        let Value::Dict(first) = &region_values[0] else { panic!("expected region dictionary"); };
+        assert_eq!(first.borrow().get("x"), Some(&Value::Integer(1)));
+        assert_eq!(first.borrow().get("y"), Some(&Value::Integer(0)));
+        assert_eq!(first.borrow().get("width"), Some(&Value::Integer(2)));
+        assert_eq!(first.borrow().get("height"), Some(&Value::Integer(1)));
+        assert_eq!(first.borrow().get("area"), Some(&Value::Integer(2)));
+        let filtered = evaluate(&mut interpreter, "device.camera.regions(50, 2)\n");
+        let Value::List(filtered) = filtered else { panic!("expected filtered regions"); };
+        assert_eq!(filtered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn camera_vision_mask_and_regions_validate_arguments_and_pixel_limit() {
+        assert!(run("device.camera.threshold_mask(256)\n").unwrap_err().message.contains("0 to 255"));
+        assert!(run("device.camera.regions(10, 0)\n").unwrap_err().message.contains("positive integer"));
+        assert!(run("device.camera.regions(10)\n").unwrap_err().message.contains("no camera frame"));
+        let mut interpreter = Interpreter::new();
+        interpreter.set_camera_frame(Some(LumaFrame::new(1001, 1000, 0, 1, 1001, 1, vec![0; 1_001_000]).unwrap()));
+        let program = parse(&tokenize("device.camera.threshold_mask(10)\n").unwrap()).unwrap();
+        assert!(interpreter.execute(&program).unwrap_err().message.contains("1000000-pixel safety limit"));
     }
 
     #[test]
