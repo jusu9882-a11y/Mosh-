@@ -635,14 +635,43 @@ impl Checker {
                 } = callee.as_ref()
                 {
                     if matches!(name.as_str(), "print" | "input" | "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join" | "read_text" | "write_text" | "append_text" | "file_exists" | "create_dir") {
-                        for argument in arguments { self.expression(argument); }
+                        let argument_types = arguments.iter().map(|argument| self.expression(argument)).collect::<Vec<_>>();
                         return match name.as_str() {
+                            "push" => {
+                                if let (Some(collection), Some(value)) = (argument_types.first(), argument_types.get(1)) {
+                                    match collection {
+                                        Type::ListOf(element) => self.expect_type(value.clone(), *element.clone(), *span, "push() value type mismatch"),
+                                        Type::List => {},
+                                        other => self.error(format!("push() expects a List, found {other}"), *span),
+                                    }
+                                }
+                                Type::Unit
+                            }
+                            "pop" => match argument_types.first() {
+                                Some(Type::ListOf(element)) => *element.clone(),
+                                Some(Type::List) => Type::Unknown,
+                                Some(other) => { self.error(format!("pop() expects a List, found {other}"), *span); Type::Unknown }
+                                None => Type::Unknown,
+                            },
+                            "keys" => match argument_types.first() {
+                                Some(Type::DictOf(_, _)) | Some(Type::Dict) => Type::ListOf(Box::new(Type::String)),
+                                Some(other) => { self.error(format!("keys() expects a Dict, found {other}"), *span); Type::Unknown }
+                                None => Type::Unknown,
+                            },
+                            "remove" => match argument_types.first() {
+                                Some(Type::DictOf(_, value)) => { if let Some(key) = argument_types.get(1) { self.expect_type(key.clone(), Type::String, *span, "remove() key type mismatch"); } *value.clone() }
+                                Some(Type::Dict) => Type::Unknown,
+                                Some(other) => { self.error(format!("remove() expects a Dict, found {other}"), *span); Type::Unknown }
+                                None => Type::Unknown,
+                            },
+                            "has_key" => {
+                                if let Some(key) = argument_types.get(1) { self.expect_type(key.clone(), Type::String, *span, "has_key() key type mismatch"); }
+                                Type::Bool
+                            }
                             "len" => Type::Int,
                             "input" | "read_text" => Type::String,
-                            "print" | "push" | "write_text" | "append_text" | "create_dir" => Type::Unit,
-                            "pop" | "remove" => Type::Unknown,
-                            "keys" => Type::Unknown,
-                            "has_key" | "contains" | "starts_with" | "ends_with" | "file_exists" => Type::Bool,
+                            "print" | "write_text" | "append_text" | "create_dir" => Type::Unit,
+                            "contains" | "starts_with" | "ends_with" | "file_exists" => Type::Bool,
                             _ => Type::Unknown,
                         };
                     }
@@ -1046,6 +1075,15 @@ mod tests {
         assert!(list_error.iter().any(|e| e.message.contains("list element assignment type mismatch")));
         let dict_error = checked("let mut values: Dict<String, Int> = {\"a\": 1}\nvalues[\"a\"] = \"bad\"\n").unwrap_err();
         assert!(dict_error.iter().any(|e| e.message.contains("dictionary value assignment type mismatch")));
+    }
+
+    #[test]
+    fn propagates_generic_types_through_collection_builtins_and_loops() {
+        assert!(checked(
+            "let mut values: List<Int> = [1]\\npush(values, 2)\\nlet last: Int = pop(values)\\nfor item in values:\\n    let checked_item: Int = item\\nlet mapping: Dict<String, Int> = {\\\"a\\\": 1}\\nlet all_keys: List<String> = keys(mapping)\\nlet removed: Int = remove(mapping, \\\"a\\\")\\n"
+        ).is_ok());
+        let bad_push = checked("let mut values: List<Int> = [1]\\npush(values, \\\"bad\\\")\\n").unwrap_err();
+        assert!(bad_push.iter().any(|e| e.message.contains("push() value type mismatch")));
     }
 
     #[test]
