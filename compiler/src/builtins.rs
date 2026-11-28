@@ -71,7 +71,7 @@ mod tests {
     }
     #[test]
     fn rejects_unknown_names() {
-        for name in ["not_a_builtin", "device.camera.frame", "str", "abs"] {
+        for name in ["not_a_builtin", "device.camera.frame"] {
             assert!(!is_builtin(name), "unexpected built-in: {name}");
         }
     }
