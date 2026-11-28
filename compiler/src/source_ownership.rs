@@ -86,7 +86,12 @@ impl Analyzer {
             return;
         }
         match expr {
-            Expr::Unary { operator, operand, span } => {\n                if *operator == crate::lexer::TokenKind::Ampersand { self.error("shared borrow must be passed directly to a function call", *span); }\n                self.read_expression(operand);\n            },
+            Expr::Unary { operator, operand, span } => {
+                if *operator == crate::lexer::TokenKind::Ampersand {
+                    self.error("shared borrow must be passed directly to a function call", *span);
+                }
+                self.read_expression(operand);
+            },
             Expr::Binary { left, right, .. } => { self.read_expression(left); self.read_expression(right); }
             Expr::Call { callee, arguments, .. } => {
                 self.read_expression(callee);
