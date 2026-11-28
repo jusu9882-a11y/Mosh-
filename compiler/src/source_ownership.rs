@@ -6,7 +6,7 @@
 //! borrow and is valid only as a call argument; references cannot escape calls.
 use std::collections::HashMap;
 
-use crate::lexer::{Span, TokenKind};
+use crate::lexer::Span;
 use crate::ownership::{BorrowKind, OwnershipState, Place};
 use crate::parser::{Expr, Program, Stmt};
 
@@ -88,7 +88,7 @@ impl Analyzer {
             return;
         }
         match expr {
-            Expr::Unary { operand, .. } => self.read_expression(operand),
+            Expr::Unary { operator, operand, span } => {\n                if *operator == crate::lexer::TokenKind::Ampersand { self.error("shared borrow must be passed directly to a function call", *span); }\n                self.read_expression(operand);\n            },
             Expr::Binary { left, right, .. } => { self.read_expression(left); self.read_expression(right); }
             Expr::Call { callee, arguments, .. } => {
                 self.read_expression(callee);
