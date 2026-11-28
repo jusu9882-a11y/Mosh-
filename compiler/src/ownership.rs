@@ -76,6 +76,7 @@ pub enum OwnershipError {
     UseAfterMove(Place),
     MoveWhileBorrowed(Place),
     BorrowOfMovedValue(Place),
+    ReadWhileExclusivelyBorrowed(Place),
     ConflictingBorrow(Place),
     UnknownBorrow(BorrowId),
 }
@@ -86,6 +87,7 @@ impl fmt::Display for OwnershipError {
             Self::UseAfterMove(place) => write!(f, "use of moved value '{}'", place.root),
             Self::MoveWhileBorrowed(place) => write!(f, "cannot move '{}' while it is borrowed", place.root),
             Self::BorrowOfMovedValue(place) => write!(f, "cannot borrow moved value '{}'", place.root),
+            Self::ReadWhileExclusivelyBorrowed(place) => write!(f, "cannot read '{}' while it is mutably borrowed", place.root),
             Self::ConflictingBorrow(place) => write!(f, "conflicting borrow of '{}'", place.root),
             Self::UnknownBorrow(id) => write!(f, "unknown borrow handle {}", id.0),
         }
@@ -117,10 +119,14 @@ impl OwnershipState {
 
     pub fn read(&self, place: &Place) -> Result<(), OwnershipError> {
         if self.is_moved(place) {
-            Err(OwnershipError::UseAfterMove(place.clone()))
-        } else {
-            Ok(())
+            return Err(OwnershipError::UseAfterMove(place.clone()));
         }
+        if self.borrows.values().any(|(borrowed, kind)| {
+            borrowed.overlaps(place) && *kind == BorrowKind::Exclusive
+        }) {
+            return Err(OwnershipError::ReadWhileExclusivelyBorrowed(place.clone()));
+        }
+        Ok(())
     }
 
     pub fn move_out(&mut self, place: Place) -> Result<(), OwnershipError> {
@@ -225,6 +231,31 @@ mod tests {
         state.release(first).unwrap();
         state.release(second).unwrap();
         assert!(state.borrow(place, BorrowKind::Exclusive).is_ok());
+    }
+
+    #[test]
+    fn exclusive_borrow_blocks_reads_until_released() {
+        let mut state = OwnershipState::new();
+        let place = Place::new("buffer");
+        let borrow = state.borrow(place.clone(), BorrowKind::Exclusive).unwrap();
+        assert!(matches!(state.read(&place), Err(OwnershipError::ReadWhileExclusivelyBorrowed(_))));
+        state.release(borrow).unwrap();
+        assert!(state.read(&place).is_ok());
+    }
+
+    #[test]
+    fn disjoint_fields_allow_independent_exclusive_borrows() {
+        let mut state = OwnershipState::new();
+        let left = Place::new("pair").field("left");
+        let right = Place::new("pair").field("right");
+        let first = state.borrow(left.clone(), BorrowKind::Exclusive).unwrap();
+        let second = state.borrow(right.clone(), BorrowKind::Exclusive).unwrap();
+        assert!(state.read(&left).is_err());
+        assert!(state.read(&right).is_err());
+        state.release(first).unwrap();
+        state.release(second).unwrap();
+        assert!(state.read(&left).is_ok());
+        assert!(state.read(&right).is_ok());
     }
 
     #[test]
