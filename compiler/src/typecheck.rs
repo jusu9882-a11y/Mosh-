@@ -308,6 +308,46 @@ impl Checker {
         }
     }
 
+    fn refine_empty_dictionary_binding(
+        &mut self,
+        name: &str,
+        key_type: &Type,
+        value_type: &Type,
+        span: Span,
+    ) {
+        let mut diagnostic = None;
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(variable) = scope.variables.get_mut(name) {
+                match &mut variable.ty {
+                    Type::DictOf(expected_key, expected_value) => {
+                        if **expected_key == Type::Unknown {
+                            **expected_key = key_type.clone();
+                        } else if !type_compatible(key_type, expected_key) {
+                            diagnostic = Some(format!(
+                                "dictionary key assignment type mismatch: expected {expected_key}, found {key_type}"
+                            ));
+                        }
+                        if **expected_value == Type::Unknown {
+                            **expected_value = value_type.clone();
+                        } else if !type_compatible(value_type, expected_value) {
+                            diagnostic = Some(format!(
+                                "dictionary value assignment type mismatch: expected {expected_value}, found {value_type}"
+                            ));
+                        }
+                    }
+                    Type::Dict => {}
+                    other => {
+                        diagnostic = Some(format!("indexed dictionary assignment expects a Dict, found {other}"));
+                    }
+                }
+                break;
+            }
+        }
+        if let Some(message) = diagnostic {
+            self.error(message, span);
+        }
+    }
+
     fn define(&mut self, name: &str, variable: Variable, span: Span) {
         let duplicate = self
             .scopes
@@ -542,8 +582,17 @@ impl Checker {
                             self.expect_type(actual, *element_type, *span, "list element assignment type mismatch");
                         }
                         Type::DictOf(key_type, value_type) => {
-                            self.expect_type(index_type, *key_type, expr_span(index), "dictionary key type mismatch");
-                            self.expect_type(actual, *value_type, *span, "dictionary value assignment type mismatch");
+                            if let Expr::Identifier { name, .. } = object.as_ref() {
+                                if *key_type == Type::Unknown || *value_type == Type::Unknown {
+                                    self.refine_empty_dictionary_binding(name, &index_type, &actual, *span);
+                                } else {
+                                    self.expect_type(index_type, *key_type, expr_span(index), "dictionary key type mismatch");
+                                    self.expect_type(actual, *value_type, *span, "dictionary value assignment type mismatch");
+                                }
+                            } else {
+                                self.expect_type(index_type, *key_type, expr_span(index), "dictionary key type mismatch");
+                                self.expect_type(actual, *value_type, *span, "dictionary value assignment type mismatch");
+                            }
                         }
                         Type::TupleOf(elements) => {
                             self.expect_type(index_type, Type::Int, expr_span(index), "sequence index");
@@ -1285,6 +1334,27 @@ mod tests {
             "mut matrix: List<List<Int>> = [[1]]\nmatrix[0][0] = \"bad\"\n"
         ).unwrap_err();
         assert!(bad_nested_assignment.iter().any(|error| error.message.contains("list element assignment type mismatch")));
+    }
+
+    #[test]
+    fn infers_empty_dictionary_key_and_value_types_from_first_assignment() {
+        assert!(checked(
+            "mut scores = {}\nscores[\"alice\"] = 10\nscores[\"bob\"] = 20\nlet first: Int = scores[\"alice\"]\n"
+        ).is_ok());
+
+        let bad_value = checked(
+            "mut scores = {}\nscores[\"alice\"] = 10\nscores[\"bob\"] = \"wrong\"\n"
+        ).unwrap_err();
+        assert!(bad_value.iter().any(|error| error.message.contains("dictionary value assignment type mismatch")));
+
+        let bad_key = checked(
+            "mut scores = {}\nscores[\"alice\"] = 10\nscores[1] = 20\n"
+        ).unwrap_err();
+        assert!(bad_key.iter().any(|error| error.message.contains("dictionary key assignment type mismatch")));
+
+        assert!(checked(
+            "mut scores: Dict<String, Int> = {}\nscores[\"alice\"] = 10\n"
+        ).is_ok());
     }
 
     #[test]
