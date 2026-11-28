@@ -92,8 +92,20 @@ Use `detachCamera()` when the host no longer needs camera access but wants to ke
 ## Current implementation boundaries
 
 - Implemented in this Android library: CameraX capability check, runtime CAMERA permission request, back/front lens selection, preview, bounded latest-frame analysis, copied luma-plane delivery, lifecycle pause/restart, explicit close, and a `MoshRuntime` host API to attach/start/poll/detach the camera.
-- Camera frames are polled by the Kotlin host and copied through JNI into a validated, owned Rust runtime snapshot (maximum 16 MiB). **They are not yet exposed as `device.camera.*` Mosh expressions**; the next step is to define safe source-level frame metadata/pixel access and lifecycle semantics.
+- Camera frames are polled by the Kotlin host, copied through JNI into validated Rust-owned memory (maximum 16 MiB), and exposed to Mosh source through `device.camera.frame()`, `device.camera.latest_frame()`, `device.camera.capture()`, and `device.camera.pixel(x, y)`. Capture methods read the latest frame already delivered by the host; they do not start the Android camera themselves.
 - Android framework battery telemetry is available through `AndroidDeviceHost` and the JNI backend.
 - The default Rust backend reads Linux/Android procfs/sysfs memory, CPU, and storage telemetry where the process has access.
 - Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, and other hardware adapters are not implemented yet.
 - The Gradle CI job compiles the Android library, but it does not perform Android NDK cross-compilation, create an APK, or run on a physical device. Those validations remain necessary before claiming device-level operation.
+
+### Using camera frames from Mosh source
+
+```mosh
+@ The Android host must attach and start CameraX, then poll a frame first.
+let frame = device.camera.frame()
+let width = frame["width"]
+let height = frame["height"]
+let center_luma = device.camera.pixel(width / 2, height / 2)
+```
+
+`frame()` returns width, height, rotation, timestamp, row/pixel strides, and the owned luminance byte plane as integer values. `pixel(x, y)` reads one luminance sample using the validated row/pixel strides and rejects out-of-range coordinates. Calls fail clearly if no frame has arrived yet. The Android host remains responsible for camera permission, lifecycle, and polling.
