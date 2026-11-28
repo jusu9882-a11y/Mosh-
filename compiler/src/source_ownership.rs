@@ -52,7 +52,9 @@ impl Analyzer {
     }
 
     fn is_mutable_place(&self, place: &Place) -> bool {
-        self.mutable_scopes.iter().rev().any(|scope| scope.contains(&place.root))
+        self.scopes.iter().zip(&self.mutable_scopes).rev()
+            .find(|(bindings, _)| bindings.contains_key(&place.root))
+            .is_some_and(|(_, mutable)| mutable.contains(&place.root))
     }
 
     fn place(expr: &Expr) -> Option<Place> {
@@ -70,6 +72,10 @@ impl Analyzer {
 
     fn transfer(&mut self, expr: &Expr) {
         if let Some(place) = Self::place(expr) {
+            if let Err(error) = self.state.read(&place) {
+                self.error(error.to_string(), expr_span(expr));
+                return;
+            }
             if self.kind_of(expr) == ValueKind::Owned {
                 if let Err(error) = self.state.move_out(place) {
                     self.error(error.to_string(), expr_span(expr));
