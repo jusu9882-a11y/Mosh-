@@ -1739,7 +1739,7 @@ mod tests {
 
     #[test]
     fn decodes_string_escapes_and_concatenates() {
-        assert_eq!(run("let name = \"Mo\\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
+        assert_eq!(run("let name = \"Mo\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
     }
 
     #[test]
@@ -2120,27 +2120,27 @@ len(mounts) + len(alias_mounts)
 
     #[test]
     fn mutable_reference_parameter_reassigns_the_callers_binding() {
-        let source = "function increment(value: Int):\\n    value = value + 1\\nmut count = 40\\nincrement(&mut count)\\ncount\\n";
+        let source = "function increment(value: Int):\n    value = value + 1\nmut count = 40\nincrement(&mut count)\ncount\n";
         assert_eq!(run(source).unwrap(), Value::Integer(41));
     }
 
     #[test]
     fn mutable_reference_parameter_supports_repeated_mutations_and_nested_calls() {
-        let source = "function increment(value: Int):\\n    value = value + 1\\nfunction twice(value: Int):\\n    increment(&mut value)\\n    increment(&mut value)\\nmut count = 5\\ntwice(&mut count)\\ncount\\n";
+        let source = "function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\ncount\n";
         assert_eq!(run(source).unwrap(), Value::Integer(7));
     }
 
     #[test]
     fn shared_reference_parameter_cannot_reassign_its_binding() {
-        let source = "function replace(value: Int):\\n    value = 9\\nlet count = 5\\nreplace(&count)\\n";
+        let source = "function replace(value: Int):\n    value = 9\nlet count = 5\nreplace(&count)\n";
         assert!(run(source).unwrap_err().message.contains("immutable variable 'value'"));
     }
 
     #[test]
     fn mutable_reference_rejects_immutable_bindings_and_alias_conflicts() {
-        let immutable = run("function increment(value: Int):\\n    value = value + 1\\nlet count = 5\\nincrement(&mut count)\\n").unwrap_err();
+        let immutable = run("function increment(value: Int):\n    value = value + 1\nlet count = 5\nincrement(&mut count)\n").unwrap_err();
         assert!(immutable.message.contains("cannot mutably borrow immutable variable 'count'"));
-        let alias = run("function combine(left: Int, right: Int):\\n    left = left + right\\nmut count = 5\\ncombine(&mut count, &count)\\n").unwrap_err();
+        let alias = run("function combine(left: Int, right: Int):\n    left = left + right\nmut count = 5\ncombine(&mut count, &count)\n").unwrap_err();
         assert!(alias.message.contains("conflicting reference arguments"));
     }
 
