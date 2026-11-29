@@ -69,6 +69,7 @@ pub enum TokenKind {
     GreaterEqual,
     Arrow,
     Ampersand,
+    Lifetime,
     Pipe,
     Caret,
     Tilde,
@@ -145,7 +146,9 @@ impl<'a> Lexer<'a> {
                 Some(b' ' | b'\t') => self.bump(),
                 Some(b'@') => self.skip_comment(),
                 Some(b'\n' | b'\r') => self.consume_newline(),
-                Some(b'"') | Some(b'\'') => self.scan_string()?,
+                Some(b'"') => self.scan_string()?,
+                Some(b'\'') if self.tokens.last().is_some_and(|token| token.kind == TokenKind::Ampersand) => self.scan_lifetime()?,
+                Some(b'\'') => self.scan_string()?,
                 Some(b'0'..=b'9') => self.scan_number()?,
                 Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => self.scan_identifier(),
                 Some(_) => self.scan_operator_or_punctuation()?,
@@ -326,6 +329,22 @@ impl<'a> Lexer<'a> {
             },
             start,
         );
+        Ok(())
+    }
+
+    fn scan_lifetime(&mut self) -> Result<(), LexError> {
+        let start = self.point_span();
+        self.bump();
+        if !matches!(self.peek(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')) {
+            return Err(LexError {
+                message: "a lifetime name must start with a letter or underscore".into(),
+                span: self.span_from(start),
+            });
+        }
+        while matches!(self.peek(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) {
+            self.bump();
+        }
+        self.push(TokenKind::Lifetime, start);
         Ok(())
     }
 
