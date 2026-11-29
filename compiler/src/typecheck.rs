@@ -519,6 +519,9 @@ impl Checker {
                     (None, Some(actual)) => actual,
                     (None, None) => Type::Unknown,
                 };
+                if matches!(final_type, Type::SharedRef(_) | Type::MutableRef(_)) {
+                    self.error("references cannot be stored in local variables; pass the returned reference directly to a call", *span);
+                }
                 self.define(
                     name,
                     Variable {
@@ -1660,7 +1663,7 @@ function main():
     #[test]
     fn reference_returns_are_allowed_only_from_reference_parameters() {
         assert!(checked(
-            "function forward(value: &String) -> &String:\n    return value\nlet message = \"stable\"\nlet alias = forward(&message)\n"
+            "function forward(value: &String) -> &String:\n    return value\nfunction consume(value: &String):\n    print(value)\nlet message = \"stable\"\nconsume(forward(&message))\n"
         ).is_ok());
         let errors = checked(
             "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\n"
