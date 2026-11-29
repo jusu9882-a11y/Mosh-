@@ -184,6 +184,19 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
     }
 }
 
+fn argument_compatible(actual: &Type, expected: &Type) -> bool {
+    if type_compatible(actual, expected) { return true; }
+    // Preserve Mosh's pre-contract call-scoped borrow behavior for legacy
+    // value parameters. New reference contracts remain strict in the other
+    // direction: a value cannot satisfy an expected &T or &mut T parameter.
+    match actual {
+        Type::SharedRef(inner) | Type::MutableRef(inner)
+            if !matches!(expected, Type::SharedRef(_) | Type::MutableRef(_)) =>
+                type_compatible(inner, expected),
+        _ => false,
+    }
+}
+
 fn type_compatible(actual: &Type, expected: &Type) -> bool {
     if actual == &Type::Unknown || actual == expected { return true; }
     match (actual, expected) {
@@ -1027,12 +1040,12 @@ impl Checker {
                         for (index, argument) in arguments.iter().enumerate() {
                             let actual = self.expression(argument);
                             if let Some(expected) = signature.parameters.get(index).cloned() {
-                                self.expect_type(
-                                    actual,
-                                    expected,
-                                    expr_span(argument),
-                                    &format!("argument {} to '{name}'", index + 1),
-                                );
+                                if !argument_compatible(&actual, &expected) {
+                                    self.error(
+                                        format!("argument {} to '{name}': expected {expected}, found {actual}", index + 1),
+                                        expr_span(argument),
+                                    );
+                                }
                             }
                         }
                         signature.result
