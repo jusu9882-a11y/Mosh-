@@ -348,10 +348,18 @@ impl Analyzer {
             }
             Stmt::For { name, iterable, body, .. } => {
                 self.read_expression(iterable);
+                let item_kind = match self.kind_of(iterable) {
+                    ValueKind::List(element) => *element,
+                    ValueKind::Tuple(elements) if elements.iter().all(|kind| !kind.owns_data()) => ValueKind::Copy,
+                    ValueKind::Tuple(_) => ValueKind::UnknownOwned,
+                    ValueKind::Dict(_) | ValueKind::Owned => ValueKind::Owned,
+                    ValueKind::Unknown | ValueKind::UnknownOwned => ValueKind::UnknownOwned,
+                    ValueKind::Copy => ValueKind::Copy,
+                };
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
-                self.bind(name, ValueKind::Copy, false);
+                self.bind(name, item_kind, false);
                 for child in body { self.statement(child); }
                 self.scopes.pop();
                 self.mutable_scopes.pop();
@@ -439,6 +447,13 @@ mod tests {
     #[test]
     fn function_return_annotations_preserve_nested_collection_ownership() {
         assert!(check("function build() -> List<List<String>>:\n    return [[\"owned\"]]\nlet rows = build()\nlet row = rows[0]\nprint(rows[0])\n").is_err());
+    }
+
+    #[test]
+    fn loop_bindings_preserve_element_ownership_kinds() {
+        let errors = check("let matrix: List<List<String>> = [[\"owned\"]]\nfor row in matrix:\n    let extracted = row\n    print(row)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'row'")));
+        assert!(check("for number in [1, 2]:\n    let copy = number\n    print(number)\n").is_ok());
     }
 
     #[test]

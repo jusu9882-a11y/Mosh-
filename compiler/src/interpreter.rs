@@ -488,10 +488,16 @@ impl Interpreter {
             },
             Stmt::For { name, iterable, body, span } => {
                 let derived_from_shared = self.expression_contains_shared_collection_source(iterable);
-                let values = match self.eval(iterable)? {
-                    Value::List(values) => values.borrow().clone(),
+                let values: Vec<Value> = match self.eval(iterable)? {
+                    Value::List(values) => {
+                        let mut seen = HashMap::new();
+                        values.borrow().iter().map(|value| deep_clone_value(value, &mut seen)).collect()
+                    }
                     Value::String(value) => value.chars().map(|ch| Value::String(ch.to_string())).collect(),
-                    Value::Tuple(values) => values.clone(),
+                    Value::Tuple(values) => {
+                        let mut seen = HashMap::new();
+                        values.iter().map(|value| deep_clone_value(value, &mut seen)).collect()
+                    }
                     Value::Dict(entries) => { let mut keys: Vec<_> = entries.borrow().keys().cloned().collect(); keys.sort(); keys.into_iter().map(Value::String).collect() }
                     _ => return Err(self.error("for-loop requires a list, dictionary, or string", *span)),
                 };
@@ -2095,6 +2101,15 @@ message
         let Value::List(nested_storage) = &nested[0] else { panic!("expected nested list"); };
         assert!(Rc::ptr_eq(&cloned_storage, nested_storage));
         assert!(!Rc::ptr_eq(&original, &cloned_storage));
+    }
+
+    #[test]
+    fn loop_iteration_does_not_alias_nested_mutable_collections() {
+        let list_source = "mut matrix = [[1]]\nfor row in matrix:\n    push(row, 2)\nlen(matrix[0])\n";
+        assert_eq!(run(list_source).unwrap(), Value::Integer(1));
+
+        let tuple_source = "let pair = ([1],)\nfor item in pair:\n    push(item, 2)\nlen(pair[0])\n";
+        assert_eq!(run(tuple_source).unwrap(), Value::Integer(1));
     }
 
     #[test]
