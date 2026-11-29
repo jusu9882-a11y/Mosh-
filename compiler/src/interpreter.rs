@@ -1470,11 +1470,14 @@ impl Interpreter {
                         return Err(self.error(&format!("function '{name}' parameter '{}' expects {}, found {}", param.name, param.ty.name, runtime_type_name(&value)), param.span));
                     }
                     let is_mutable_reference = mutable_references[index].is_some();
+                    let expects_shared = expected.starts_with('&') && !expected.starts_with("&mut ");
+                    let expects_mutable = expected.starts_with("&mut ");
                     let cell = mutable_references[index].clone()
                         .or_else(|| shared_references[index].clone())
                         .unwrap_or_else(|| Rc::new(RefCell::new(value)));
-                    let mutable = is_mutable_reference || shared_references[index].is_none();
-                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference: shared_references[index].is_some() });
+                    let mutable = if expects_shared { false } else if expects_mutable { true } else { is_mutable_reference || shared_references[index].is_none() };
+                    let read_only_reference = expects_shared || shared_references[index].is_some();
+                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference });
                 }
                 self.return_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with('&')));
                 let result = self.execute_block(&function.body, false);
