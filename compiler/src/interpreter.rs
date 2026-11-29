@@ -1771,6 +1771,21 @@ mod tests {
 
 
     #[test]
+    fn reference_return_preserves_caller_cell_identity() {
+        let source = "function forward(value: &String) -> &String:\n    return value\nfunction consume(value: &String):\n    print(value)\nlet message = \"alive\"\nconsume(forward(&message))\n";
+        assert_eq!(run(source).unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn returned_reference_does_not_keep_a_local_owner_alive() {
+        let source = "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\nlet message = \"alive\"\nlet result = escape(&message)\n";
+        let result = run(source);
+        // Without the static checker, the runtime's weak reference must still
+        // become unusable once the function's local binding has been dropped.
+        assert!(result.is_err() || matches!(result, Ok(Value::Reference(reference, _)) if reference.upgrade().is_none()));
+    }
+
+    #[test]
     fn std_json_round_trips_nested_values_and_rejects_invalid_input() {
         assert_eq!(run("let x = std.json.decode(\"{\\\"name\\\":\\\"Mosh\\\",\\\"items\\\":[1,true,null]}\")\nx[\"items\"][1]\n").unwrap(), Value::Boolean(true));
         assert_eq!(run("std.json.encode({\"z\": 2, \"a\": [true, \"ok\"]})\n").unwrap(), Value::String("{\"a\":[true,\"ok\"],\"z\":2}".into()));
