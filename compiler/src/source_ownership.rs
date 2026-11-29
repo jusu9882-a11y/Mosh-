@@ -348,10 +348,18 @@ impl Analyzer {
             }
             Stmt::For { name, iterable, body, .. } => {
                 self.read_expression(iterable);
+                let item_kind = match self.kind_of(iterable) {
+                    ValueKind::List(element) => *element,
+                    ValueKind::Tuple(elements) if elements.iter().all(|kind| !kind.owns_data()) => ValueKind::Copy,
+                    ValueKind::Tuple(_) => ValueKind::UnknownOwned,
+                    ValueKind::Dict(_) | ValueKind::Owned => ValueKind::Owned,
+                    ValueKind::Unknown | ValueKind::UnknownOwned => ValueKind::UnknownOwned,
+                    ValueKind::Copy => ValueKind::Copy,
+                };
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
-                self.bind(name, ValueKind::Copy, false);
+                self.bind(name, item_kind, false);
                 for child in body { self.statement(child); }
                 self.scopes.pop();
                 self.mutable_scopes.pop();
