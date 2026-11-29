@@ -41,6 +41,8 @@ mut editable = "before"
 update(&mut editable)
 ```
 
+**Lifetime-origin analysis:** the source ownership pass now assigns every declared reference parameter a symbolic origin tied to the caller's original owner. Forwarding `&value` from another reference parameter preserves that original origin rather than treating the forwarding parameter as a new owner. A reference-return body is checked against this provenance: returning an input reference is the only currently recognized safe origin; returning a local, temporary, or ordinary by-value parameter is rejected with an origin-specific diagnostic. Call-scoped borrows also retain and validate their origin until the call borrow scope closes.
+
 **Lifetime policy:** Mosh does not currently infer or elide lifetimes for returned references. Reference return types are rejected until the compiler can track the origin owner and prove that it outlives the result. References are therefore limited to direct call arguments and function parameters; this conservative rule avoids silently accepting dangling references. This is not a claim that general lifetime checking or reference-return forwarding is complete.
 
 ## Current interpreter features
