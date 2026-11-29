@@ -1719,6 +1719,23 @@ function main():
     }
 
     #[test]
+    fn named_lifetimes_bind_reference_returns_to_matching_inputs() {
+        assert!(checked(
+            "function forward(value: &'a String) -> &'a String:\n    return value\nfunction consume(value: &'a String):\n    print(value)\nlet message = \"stable\"\nconsume(forward(&message))\n"
+        ).is_ok());
+
+        let mismatched = checked(
+            "function invalid(first: &'a String, second: &'b String) -> &'a String:\n    return second\n"
+        ).unwrap_err();
+        assert!(mismatched.iter().any(|error| error.message.contains("does not satisfy lifetime 'a")));
+
+        let unbound = checked(
+            "function invalid(value: &'a String) -> &'b String:\n    return value\n"
+        ).unwrap_err();
+        assert!(unbound.iter().any(|error| error.message.contains("return lifetime 'b is not declared")));
+    }
+
+    #[test]
     fn generic_collection_parameters_are_owned_values() {
         let errors = checked("function consume(items: List<String>):\n    print(items)\nlet words: List<String> = [\"one\", \"two\"]\nconsume(words)\nprint(words)\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'words'")));
