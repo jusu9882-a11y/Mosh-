@@ -203,6 +203,7 @@ pub struct Interpreter {
     scopes: Vec<HashMap<String, Binding>>,
     functions: HashMap<String, Function>,
     return_reference_scopes: Vec<bool>,
+    return_mutable_reference_scopes: Vec<bool>,
     output: bool,
     source_path: Option<PathBuf>,
     module_cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>,
@@ -277,6 +278,7 @@ impl Interpreter {
             scopes: vec![HashMap::new()],
             functions: HashMap::new(),
             return_reference_scopes: Vec::new(),
+            return_mutable_reference_scopes: Vec::new(),
             output: false,
             source_path: None,
             module_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -294,7 +296,7 @@ impl Interpreter {
     }
 
     fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
@@ -364,6 +366,10 @@ impl Interpreter {
 
     fn current_function_returns_reference(&self) -> bool {
         self.return_reference_scopes.last().copied().unwrap_or(false)
+    }
+
+    fn current_function_returns_mutable_reference(&self) -> bool {
+        self.return_mutable_reference_scopes.last().copied().unwrap_or(false)
     }
 
     fn execute_block(&mut self, statements: &[Stmt], scoped: bool) -> Result<Flow, RuntimeError> {
@@ -516,7 +522,7 @@ impl Interpreter {
                                 if self.current_function_returns_reference() {
                                     return Ok(Flow::Return(Value::Reference(
                                         Rc::downgrade(&binding.value),
-                                        !binding.read_only_reference && binding.mutable,
+                                        self.current_function_returns_mutable_reference() && !binding.read_only_reference && binding.mutable,
                                     )));
                                 }
                             }
@@ -527,7 +533,7 @@ impl Interpreter {
                                     if let Some(binding) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
                                         return Ok(Flow::Return(Value::Reference(
                                             Rc::downgrade(&binding.value),
-                                            *operator == TokenKind::Mut,
+                                            self.current_function_returns_mutable_reference() && *operator == TokenKind::Mut,
                                         )));
                                     }
                                 }
@@ -1499,7 +1505,9 @@ impl Interpreter {
                     self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference });
                 }
                 self.return_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with('&')));
+                self.return_mutable_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with("&mut ")));
                 let result = self.execute_block(&function.body, false);
+                self.return_mutable_reference_scopes.pop();
                 self.return_reference_scopes.pop();
                 self.scopes.pop();
                 let value = match result? { Flow::Continue => Value::Nil, Flow::Return(value) => value };
