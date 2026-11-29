@@ -1777,6 +1777,12 @@ mod tests {
     }
 
     #[test]
+    fn mutable_reference_return_can_be_forwarded_and_mutates_original_owner() {
+        let source = "function forward(value: &mut String) -> &mut String:\n    return value\nfunction update(value: &mut String):\n    value = \"changed\"\nmut message = \"before\"\nupdate(forward(&mut message))\nmessage\n";
+        assert_eq!(run(source).unwrap(), Value::String("changed".into()));
+    }
+
+    #[test]
     fn returned_reference_does_not_keep_a_local_owner_alive() {
         let source = "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\nlet message = \"alive\"\nlet result = escape(&message)\n";
         let result = run(source);
