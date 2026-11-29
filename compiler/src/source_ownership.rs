@@ -132,6 +132,7 @@ struct Analyzer {
     reference_origins: HashMap<u64, ReferenceOrigin>,
     current_functions: Vec<String>,
     reference_returns: Vec<bool>,
+    function_reference_returns: HashMap<String, usize>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
@@ -140,8 +141,19 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
     analyzer.mutable_scopes.push(HashSet::new());
     analyzer.binding_ids.push(HashMap::new());
     for statement in &program.statements {
-        if let Stmt::Function { name, return_type: Some(ty), .. } = statement {
+        if let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement {
             analyzer.function_returns.insert(name.clone(), ValueKind::from_type_name(&ty.name));
+            if ty.name.starts_with('&') {
+                let returned = body.iter().filter_map(|child| match child {
+                    Stmt::Return { value: Some(Expr::Identifier { name, .. }), .. } => params.iter().position(|parameter| parameter.name == *name && parameter.ty.name.starts_with('&')),
+                    _ => None,
+                }).collect::<HashSet<_>>();
+                if returned.len() == 1 {
+                    if let Some(Some(index)) = returned.iter().next() {
+                        analyzer.function_reference_returns.insert(name.clone(), *index);
+                    }
+                }
+            }
         }
     }
     for statement in &program.statements {
@@ -207,6 +219,19 @@ impl Analyzer {
         self.binding_ids.last_mut().expect("binding-id scope exists").insert(name.to_owned(), id);
         if mutable { self.mutable_scopes.last_mut().expect("mutable scope exists").insert(name.to_owned()); }
         id
+    }
+
+    fn reference_origin_of_expr(&self, expr: &Expr) -> Option<ReferenceOrigin> {
+        match expr {
+            Expr::Identifier { .. } => self.place(expr).and_then(|place| self.reference_origin(&place)),
+            Expr::Unary { operand, .. } => self.place(operand).and_then(|place| self.reference_origin(&place)),
+            Expr::Call { callee, arguments, .. } => {
+                let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
+                let index = *self.function_reference_returns.get(name)?;
+                self.reference_origin_of_expr(arguments.get(index)?)
+            }
+            _ => None,
+        }
     }
 
     fn reference_origin(&self, place: &Place) -> Option<ReferenceOrigin> {
@@ -419,13 +444,7 @@ impl Analyzer {
             Stmt::Return { value: Some(value), span } => {
                 let expects_reference = self.reference_returns.last().copied().unwrap_or(false);
                 if expects_reference {
-                    let origin = match value {
-                        Expr::Identifier { .. } => self.place(value).and_then(|place| self.reference_origin(&place)),
-                        Expr::Unary { operator, operand, .. }
-                            if matches!(operator, crate::lexer::TokenKind::Ampersand | crate::lexer::TokenKind::Mut) =>
-                                self.place(operand).and_then(|place| self.reference_origin(&place)),
-                        _ => None,
-                    };
+                    let origin = self.reference_origin_of_expr(value);
                     match origin {
                         Some(origin @ ReferenceOrigin::Parameter { .. }) if self.origin_is_live(&origin) => {}
                         Some(origin) => self.error(
