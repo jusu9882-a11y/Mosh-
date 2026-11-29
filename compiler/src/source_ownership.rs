@@ -30,8 +30,8 @@ enum ValueKind {
 impl ValueKind {
     fn owns_data(&self) -> bool {
         match self {
-            Self::Copy | Self::Unknown => false,
-            Self::Owned | Self::UnknownOwned => true,
+            Self::Copy => false,
+            Self::Owned | Self::Unknown | Self::UnknownOwned => true,
             Self::List(_) | Self::Dict(_) | Self::Tuple(_) => true,
         }
     }
