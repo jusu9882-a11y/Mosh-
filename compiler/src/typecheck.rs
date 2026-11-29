@@ -1658,11 +1658,14 @@ function main():
     }
 
     #[test]
-    fn reference_return_types_are_rejected_without_lifetime_contracts() {
+    fn reference_returns_are_allowed_only_from_reference_parameters() {
+        assert!(checked(
+            "function forward(value: &String) -> &String:\n    return value\nlet message = \"stable\"\nlet alias = forward(&message)\n"
+        ).is_ok());
         let errors = checked(
-            "function invalid(value: &String) -> &String:\n    return value\n"
+            "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\n"
         ).unwrap_err();
-        assert!(errors.iter().any(|error| error.message.contains("reference return types are not supported until explicit lifetime contracts are implemented")));
+        assert!(errors.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
     }
 
     #[test]
