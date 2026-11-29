@@ -488,7 +488,7 @@ impl Interpreter {
             },
             Stmt::For { name, iterable, body, span } => {
                 let derived_from_shared = self.expression_contains_shared_collection_source(iterable);
-                let values = match self.eval(iterable)? {
+                let values: Vec<Value> = match self.eval(iterable)? {
                     Value::List(values) => {
                         let mut seen = HashMap::new();
                         values.borrow().iter().map(|value| deep_clone_value(value, &mut seen)).collect()
