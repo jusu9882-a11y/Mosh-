@@ -487,12 +487,20 @@ impl<'a> Parser<'a> {
     }
 
     fn type_expr(&mut self) -> Result<TypeExpr, ParseError> {
+        let reference = if self.take(&TokenKind::Ampersand) {
+            let mutable = self.take(&TokenKind::Mut);
+            Some(if mutable { "&mut " } else { "&" })
+        } else { None };
         if !self.check(&TokenKind::Identifier) {
             return Err(self.error("expected a type name"));
         }
         let token = self.advance().clone();
         let mut name = token.lexeme;
         let mut span = token.span;
+        if let Some(prefix) = reference {
+            name = format!("{prefix}{name}");
+            span = join(self.previous().span, token.span);
+        }
         if self.take(&TokenKind::Less) {
             let mut arguments = Vec::new();
             loop {
