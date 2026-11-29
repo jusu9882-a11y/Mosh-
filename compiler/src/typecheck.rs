@@ -419,7 +419,7 @@ impl Checker {
                         }
                         self.define(
                             &parameter.name,
-                            Variable { ty, mutable: false },
+                            Variable { ty, mutable: true },
                             parameter.span,
                         );
                     }
@@ -1568,6 +1568,11 @@ function main():
     #[test]
     fn shared_borrows_can_coexist_and_release_after_the_call() {
         assert!(checked("function inspect(a: String, b: String):\n    print(a)\n    print(b)\nlet message = \"hello\"\ninspect(&message, &message)\nprint(message)\n").is_ok());
+    }
+
+    #[test]
+    fn function_parameters_can_be_rebound_locally_or_through_mutable_borrows() {
+        assert!(checked("function increment(value: Int):\n    value = value + 1\nmut count = 4\nincrement(&mut count)\n").is_ok());
     }
 
 }

@@ -128,7 +128,7 @@ impl Analyzer {
                 self.push_scope();
                 self.function_depth += 1;
                 for parameter in params {
-                    if !self.define(&parameter.name, SymbolKind::Variable { mutable: false }) {
+                    if !self.define(&parameter.name, SymbolKind::Variable { mutable: true }) {
                         self.error(
                             format!("duplicate parameter name '{}'", parameter.name),
                             parameter.span,

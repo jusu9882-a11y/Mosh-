@@ -114,8 +114,14 @@ impl std::error::Error for RuntimeError {}
 
 #[derive(Debug, Clone)]
 struct Binding {
-    value: Value,
+    value: Rc<RefCell<Value>>,
     mutable: bool,
+}
+
+enum RuntimeArgument {
+    Value(Value),
+    SharedReference(Rc<RefCell<Value>>),
+    MutableReference(Rc<RefCell<Value>>),
 }
 
 #[derive(Debug, Clone)]
@@ -299,7 +305,7 @@ impl Interpreter {
             Stmt::Import { path, alias, span } => {
                 let module = self.load_module(path, *span)?;
                 if self.scopes.last().is_some_and(|scope| scope.contains_key(alias)) { return Err(self.error(&format!("'{alias}' is already declared in this scope"), *span)); }
-                self.scopes.last_mut().expect("interpreter always has a scope").insert(alias.clone(), Binding { value: Value::Module(module), mutable: false });
+                self.scopes.last_mut().expect("interpreter always has a scope").insert(alias.clone(), Binding { value: Rc::new(RefCell::new(Value::Module(module))), mutable: false });
                 Ok(Flow::Continue)
             }
             Stmt::Function { name, params, return_type, body, .. } => {
@@ -319,7 +325,7 @@ impl Interpreter {
                 if scope.contains_key(name) {
                     return Err(RuntimeError { message: format!("'{name}' is already declared in this scope"), code: "NAME_ALREADY_DECLARED".into(), span: *span });
                 }
-                scope.insert(name.clone(), Binding { value, mutable: *mutable });
+                scope.insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: *mutable });
                 Ok(Flow::Continue)
             }
             Stmt::Assign { target, value, span } => {
@@ -331,7 +337,7 @@ impl Interpreter {
                                 if !binding.mutable {
                                     return Err(RuntimeError { message: format!("cannot assign to immutable variable '{name}'; declare it with 'mut'"), code: "IMMUTABLE_ASSIGNMENT".into(), span: *span });
                                 }
-                                binding.value = next;
+                                *binding.value.borrow_mut() = next;
                                 return Ok(Flow::Continue);
                             }
                         }
@@ -389,7 +395,7 @@ impl Interpreter {
                         self.scopes.push(HashMap::new());
                         self.scopes.last_mut().unwrap().insert(
                             catch_name.clone(),
-                            Binding { value: Value::String(error.to_string()), mutable: false },
+                            Binding { value: Rc::new(RefCell::new(Value::String(error.to_string()))), mutable: false },
                         );
                         let result = self.execute_block(catch_body, true);
                         self.scopes.pop();
@@ -414,7 +420,7 @@ impl Interpreter {
                 }
                 for value in values {
                     self.scopes.push(HashMap::new());
-                    self.scopes.last_mut().unwrap().insert(name.clone(), Binding { value, mutable: false });
+                    self.scopes.last_mut().unwrap().insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: false });
                     let result = self.execute_block(body, true);
                     self.scopes.pop();
                     if let flow @ Flow::Return(_) = result? { return Ok(flow); }
@@ -422,6 +428,37 @@ impl Interpreter {
                 Ok(Flow::Continue)
             },
         }
+    }
+
+    fn plain_call_values(arguments: Vec<RuntimeArgument>, span: Span, interpreter: &Self) -> Result<Vec<Value>, RuntimeError> {
+        arguments.into_iter().map(|argument| match argument {
+            RuntimeArgument::Value(value) => Ok(value),
+            RuntimeArgument::SharedReference(_) | RuntimeArgument::MutableReference(_) => Err(interpreter.error("device and standard-library functions do not accept explicit reference arguments", span)),
+        }).collect()
+    }
+
+    fn eval_call_argument(&mut self, expr: &Expr) -> Result<RuntimeArgument, RuntimeError> {
+        if let Expr::Unary { operator, operand, span } = expr {
+            if *operator == TokenKind::Ampersand || *operator == TokenKind::Mut {
+                let Expr::Identifier { name, .. } = operand.as_ref() else {
+                    return Err(self.error("references currently require a named variable", *span));
+                };
+                for scope in self.scopes.iter().rev() {
+                    if let Some(binding) = scope.get(name) {
+                        if *operator == TokenKind::Mut && !binding.mutable {
+                            return Err(self.error(&format!("cannot mutably borrow immutable variable '{name}'"), *span));
+                        }
+                        return if *operator == TokenKind::Mut {
+                            Ok(RuntimeArgument::MutableReference(binding.value.clone()))
+                        } else {
+                            Ok(RuntimeArgument::SharedReference(binding.value.clone()))
+                        };
+                    }
+                }
+                return Err(self.error(&format!("undefined variable '{name}'"), *span));
+            }
+        }
+        self.eval(expr).map(RuntimeArgument::Value)
     }
 
     fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
@@ -452,7 +489,7 @@ impl Interpreter {
             }
             Expr::Identifier { name, span } => {
                 for scope in self.scopes.iter().rev() {
-                    if let Some(binding) = scope.get(name) { return Ok(binding.value.clone()); }
+                    if let Some(binding) = scope.get(name) { return Ok(binding.value.borrow().clone()); }
                 }
                 if name == "device" { Ok(Value::DeviceRoot) } else if name == "std" { Ok(Value::StdRoot) } else { Err(self.error(&format!("undefined variable '{name}'"), *span)) }
             }
@@ -473,13 +510,19 @@ impl Interpreter {
                 self.binary(lhs, operator, rhs, *span)
             }
             Expr::Call { callee, arguments, span } => {
-                let args = arguments.iter().map(|arg| self.eval(arg)).collect::<Result<Vec<_>, _>>()?;
+                let args = arguments.iter().map(|arg| self.eval_call_argument(arg)).collect::<Result<Vec<_>, _>>()?;
                 match callee.as_ref() {
                     Expr::Identifier { name, .. } => self.call(name, args, *span),
                     _ => match self.eval(callee)? {
                         Value::FunctionRef(module, name) => module.borrow_mut().call(&name, args, *span),
-                        Value::DeviceFunction(module, name) => self.call_device(&module, &name, args, *span),
-                        Value::StdFunction(module, name) => self.call_std(&module, &name, args, *span),
+                        Value::DeviceFunction(module, name) => {
+                            let values = Self::plain_call_values(args, *span, self)?;
+                            self.call_device(&module, &name, values, *span)
+                        },
+                        Value::StdFunction(module, name) => {
+                            let values = Self::plain_call_values(args, *span, self)?;
+                            self.call_std(&module, &name, values, *span)
+                        },
                         _ => Err(self.error("expression is not callable", *span)),
                     }
                 }
@@ -522,7 +565,7 @@ impl Interpreter {
                     Value::Module(module) => {
                         let module_ref = module.borrow();
                         if let Some(binding) = module_ref.scopes.first().and_then(|scope| scope.get(name)) {
-                            Ok(binding.value.clone())
+                            Ok(binding.value.borrow().clone())
                         } else if module_ref.functions.contains_key(name) {
                             Ok(Value::FunctionRef(module.clone(), name.clone()))
                         } else {
@@ -772,7 +815,31 @@ impl Interpreter {
         }
     }
 
-    fn call(&mut self, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+    fn call(&mut self, name: &str, arguments: Vec<RuntimeArgument>, span: Span) -> Result<Value, RuntimeError> {
+        let mut args = Vec::with_capacity(arguments.len());
+        let mut mutable_references = Vec::with_capacity(arguments.len());
+        let mut shared_references = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            match argument {
+                RuntimeArgument::Value(value) => { args.push(value); mutable_references.push(None); shared_references.push(None); }
+                RuntimeArgument::SharedReference(cell) => { args.push(cell.borrow().clone()); mutable_references.push(None); shared_references.push(Some(cell)); }
+                RuntimeArgument::MutableReference(cell) => { args.push(cell.borrow().clone()); mutable_references.push(Some(cell)); shared_references.push(None); }
+            }
+        }
+        if crate::builtins::is_builtin(name) && (mutable_references.iter().any(Option::is_some) || shared_references.iter().any(Option::is_some)) {
+            return Err(self.error("built-in functions do not accept explicit reference arguments", span));
+        }
+        for index in 0..mutable_references.len() {
+            if let Some(exclusive) = &mutable_references[index] {
+                for other in 0..args.len() {
+                    if other != index {
+                        let aliases = mutable_references[other].as_ref().is_some_and(|cell| Rc::ptr_eq(exclusive, cell))
+                            || shared_references[other].as_ref().is_some_and(|cell| Rc::ptr_eq(exclusive, cell));
+                        if aliases { return Err(self.error("conflicting reference arguments: an exclusive reference cannot alias another argument", span)); }
+                    }
+                }
+            }
+        }
         match name {
             "modules" => {
                 if !args.is_empty() { return Err(self.error("modules() expects no arguments", span)); }
@@ -1148,12 +1215,17 @@ impl Interpreter {
                     return Err(self.error(&format!("function '{name}' expects {} argument(s), got {}", function.params.len(), args.len()), span));
                 }
                 self.scopes.push(HashMap::new());
-                for (param, value) in function.params.iter().zip(args) {
+                for (index, (param, value)) in function.params.iter().zip(args.into_iter()).enumerate() {
                     if !runtime_type_matches(&value, &param.ty.name) {
                         self.scopes.pop();
                         return Err(self.error(&format!("function '{name}' parameter '{}' expects {}, found {}", param.name, param.ty.name, runtime_type_name(&value)), param.span));
                     }
-                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value, mutable: false });
+                    let is_mutable_reference = mutable_references[index].is_some();
+                    let cell = mutable_references[index].clone()
+                        .or_else(|| shared_references[index].clone())
+                        .unwrap_or_else(|| Rc::new(RefCell::new(value)));
+                    let mutable = is_mutable_reference || shared_references[index].is_none();
+                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable });
                 }
                 let result = self.execute_block(&function.body, false);
                 self.scopes.pop();
@@ -2044,6 +2116,32 @@ len(mounts) + len(alias_mounts)
         assert_eq!(run("function first(values: List<Int>) -> Int:\n    return values[0]\nfirst([7, 8])\n").unwrap(), Value::Integer(7));
         let error = run("function first(values: List<Int>) -> Int:\n    return values[0]\nfirst([\"bad\"])\n").unwrap_err();
         assert!(error.message.contains("parameter 'values' expects List<Int>"));
+    }
+
+    #[test]
+    fn mutable_reference_parameter_reassigns_the_callers_binding() {
+        let source = "function increment(value: Int):\n    value = value + 1\nmut count = 40\nincrement(&mut count)\ncount\n";
+        assert_eq!(run(source).unwrap(), Value::Integer(41));
+    }
+
+    #[test]
+    fn mutable_reference_parameter_supports_repeated_mutations_and_nested_calls() {
+        let source = "function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\ncount\n";
+        assert_eq!(run(source).unwrap(), Value::Integer(7));
+    }
+
+    #[test]
+    fn shared_reference_parameter_cannot_reassign_its_binding() {
+        let source = "function set_value(value: Int):\n    value = 9\nlet count = 5\nset_value(&count)\n";
+        assert!(run(source).unwrap_err().message.contains("immutable variable 'value'"));
+    }
+
+    #[test]
+    fn mutable_reference_rejects_immutable_bindings_and_alias_conflicts() {
+        let immutable = run("function increment(value: Int):\n    value = value + 1\nlet count = 5\nincrement(&mut count)\n").unwrap_err();
+        assert!(immutable.message.contains("cannot mutably borrow immutable variable 'count'"));
+        let alias = run("function combine(left: Int, right: Int):\n    left = left + right\nmut count = 5\ncombine(&mut count, &count)\n").unwrap_err();
+        assert!(alias.message.contains("conflicting reference arguments"));
     }
 
 }
