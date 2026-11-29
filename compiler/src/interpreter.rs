@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::fs;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -21,6 +21,9 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Dict(Rc<RefCell<HashMap<String, Value>>>),
     Tuple(Vec<Value>),
+    /// Non-owning reference returned from a function. Weak ownership ensures
+    /// a reference to a local cannot keep its dead stack binding alive.
+    Reference(Weak<RefCell<Value>>, bool),
     Module(Rc<RefCell<Interpreter>>),
     FunctionRef(Rc<RefCell<Interpreter>>, String),
     DeviceRoot,
@@ -77,6 +80,7 @@ impl PartialEq for Value {
             (Self::List(a), Self::List(b)) => *a.borrow() == *b.borrow(),
             (Self::Dict(a), Self::Dict(b)) => *a.borrow() == *b.borrow(),
             (Self::Tuple(a), Self::Tuple(b)) => a == b,
+            (Self::Reference(a, am), Self::Reference(b, bm)) => am == bm && Weak::ptr_eq(a, b),
             (Self::Module(a), Self::Module(b)) => Rc::ptr_eq(a, b),
             (Self::FunctionRef(a, an), Self::FunctionRef(b, bn)) => an == bn && Rc::ptr_eq(a, b),
             (Self::DeviceRoot, Self::DeviceRoot) => true,
@@ -120,6 +124,10 @@ impl fmt::Display for Value {
                 if values.len() == 1 { write!(f, ",")?; }
                 write!(f, ")")
             }
+            Self::Reference(reference, _) => match reference.upgrade() {
+                Some(value) => write!(f, "{}", value.borrow()),
+                None => write!(f, "<dangling reference>"),
+            },
             Self::Module(_) => write!(f, "<module>"),
             Self::FunctionRef(_, name) => write!(f, "<function {name}>"),
             Self::DeviceRoot => write!(f, "<device namespace>"),
@@ -194,6 +202,8 @@ enum Flow {
 pub struct Interpreter {
     scopes: Vec<HashMap<String, Binding>>,
     functions: HashMap<String, Function>,
+    return_reference_scopes: Vec<bool>,
+    return_mutable_reference_scopes: Vec<bool>,
     output: bool,
     source_path: Option<PathBuf>,
     module_cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>,
@@ -213,6 +223,7 @@ fn runtime_type_name(value: &Value) -> &'static str {
         Value::List(_) => "List",
         Value::Dict(_) => "Dict",
         Value::Tuple(_) => "Tuple",
+        Value::Reference(_, _) => "Reference",
         Value::Nil => "Unit",
         Value::Module(_) => "Module",
         Value::FunctionRef(_, _) | Value::DeviceFunction(_, _) | Value::StdFunction(_, _) => "Function",
@@ -223,6 +234,18 @@ fn runtime_type_name(value: &Value) -> &'static str {
 
 fn runtime_type_matches(value: &Value, expected: &str) -> bool {
     let expected = expected.trim();
+    if let Some(inner) = expected.strip_prefix("&mut ") {
+        return matches!(value, Value::Reference(_, true)) && match value {
+            Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| runtime_type_matches(&cell.borrow(), inner)),
+            _ => false,
+        };
+    }
+    if let Some(inner) = expected.strip_prefix('&') {
+        return matches!(value, Value::Reference(_, _)) && match value {
+            Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| runtime_type_matches(&cell.borrow(), inner)),
+            _ => false,
+        };
+    }
     if let Some(inner) = expected.strip_prefix("List<").and_then(|s| s.strip_suffix('>')) {
         return match value {
             Value::List(values) => values.borrow().iter().all(|item| runtime_type_matches(item, inner)),
@@ -254,6 +277,8 @@ impl Interpreter {
         Self {
             scopes: vec![HashMap::new()],
             functions: HashMap::new(),
+            return_reference_scopes: Vec::new(),
+            return_mutable_reference_scopes: Vec::new(),
             output: false,
             source_path: None,
             module_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -271,7 +296,7 @@ impl Interpreter {
     }
 
     fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
@@ -339,6 +364,14 @@ impl Interpreter {
         Ok(module)
     }
 
+    fn current_function_returns_reference(&self) -> bool {
+        self.return_reference_scopes.last().copied().unwrap_or(false)
+    }
+
+    fn current_function_returns_mutable_reference(&self) -> bool {
+        self.return_mutable_reference_scopes.last().copied().unwrap_or(false)
+    }
+
     fn execute_block(&mut self, statements: &[Stmt], scoped: bool) -> Result<Flow, RuntimeError> {
         if scoped { self.scopes.push(HashMap::new()); }
         let result = (|| {
@@ -375,6 +408,9 @@ impl Interpreter {
                     Some(expr) => {
                         let derived_from_shared = self.expression_contains_shared_collection_source(expr);
                         let value = self.eval(expr)?;
+                        if Self::contains_reference_value(&value) {
+                            return Err(self.error("cannot store a reference or an aggregate containing references", *span));
+                        }
                         if derived_from_shared && Self::contains_mutable_collection(&value) {
                             return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
                         }
@@ -392,6 +428,9 @@ impl Interpreter {
             Stmt::Assign { target, value, span } => {
                 let derived_from_shared = self.expression_contains_shared_collection_source(value);
                 let next = self.eval(value)?;
+                if Self::contains_reference_value(&next) {
+                    return Err(self.error("cannot store a reference or an aggregate containing references", *span));
+                }
                 if derived_from_shared && Self::contains_mutable_collection(&next) {
                     return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
                 }
@@ -476,7 +515,34 @@ impl Interpreter {
                 let result = match value {
                     Some(expr) => {
                         let derived_from_shared = self.expression_contains_shared_collection_source(expr);
+                        if let Expr::Identifier { name, .. } = expr {
+                            if let Some(binding) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+                                // A reference-returning function returns a weak handle to
+                                // the parameter's original cell, never a copied value.
+                                if self.current_function_returns_reference() {
+                                    return Ok(Flow::Return(Value::Reference(
+                                        Rc::downgrade(&binding.value),
+                                        self.current_function_returns_mutable_reference() && !binding.read_only_reference && binding.mutable,
+                                    )));
+                                }
+                            }
+                        }
+                        if let Expr::Unary { operator, operand, .. } = expr {
+                            if matches!(operator, TokenKind::Ampersand | TokenKind::Mut) {
+                                if let Expr::Identifier { name, .. } = operand.as_ref() {
+                                    if let Some(binding) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+                                        return Ok(Flow::Return(Value::Reference(
+                                            Rc::downgrade(&binding.value),
+                                            self.current_function_returns_mutable_reference() && *operator == TokenKind::Mut,
+                                        )));
+                                    }
+                                }
+                            }
+                        }
                         let result = self.eval(expr)?;
+                        if Self::contains_reference_value(&result) && !matches!(result, Value::Reference(_, _)) {
+                            return Err(self.error("references cannot escape inside aggregates", *span));
+                        }
                         if derived_from_shared && Self::contains_mutable_collection(&result) {
                             return Err(self.error("cannot return a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
                         }
@@ -550,6 +616,16 @@ impl Interpreter {
         Ok(())
     }
 
+    fn contains_reference_value(value: &Value) -> bool {
+        match value {
+            Value::Reference(_, _) => true,
+            Value::List(values) => values.borrow().iter().any(Self::contains_reference_value),
+            Value::Dict(values) => values.borrow().values().any(Self::contains_reference_value),
+            Value::Tuple(values) => values.iter().any(Self::contains_reference_value),
+            _ => false,
+        }
+    }
+
     fn contains_mutable_collection(value: &Value) -> bool {
         match value {
             Value::List(_) | Value::Dict(_) => true,
@@ -621,6 +697,14 @@ impl Interpreter {
             }
         }
         let value = self.eval(expr)?;
+        if let Value::Reference(reference, mutable) = value {
+            let cell = reference.upgrade().ok_or_else(|| self.error("returned reference origin is no longer alive", runtime_expr_span(expr)))?;
+            return if mutable {
+                Ok(RuntimeArgument::MutableReference(cell))
+            } else {
+                Ok(RuntimeArgument::SharedReference(cell))
+            };
+        }
         if self.read_only_root(expr).is_some() && matches!(value, Value::List(_) | Value::Dict(_)) {
             return Err(self.error("cannot pass a nested collection derived from a shared reference; this could let the collection escape its read-only borrow", runtime_expr_span(expr)));
         }
@@ -997,7 +1081,7 @@ impl Interpreter {
                 RuntimeArgument::MutableReference(cell) => { args.push(cell.borrow().clone()); mutable_references.push(Some(cell)); shared_references.push(None); }
             }
         }
-        if crate::builtins::is_builtin(name) && (mutable_references.iter().any(Option::is_some) || shared_references.iter().any(Option::is_some)) {
+        if crate::builtins::is_builtin(name) && name != "print" && (mutable_references.iter().any(Option::is_some) || shared_references.iter().any(Option::is_some)) {
             return Err(self.error("built-in functions do not accept explicit reference arguments", span));
         }
         for index in 0..mutable_references.len() {
@@ -1043,7 +1127,7 @@ impl Interpreter {
                     Value::Integer(_) => "int", Value::Float(_) => "float",
                     Value::String(_) => "string", Value::Boolean(_) => "bool",
                     Value::List(_) => "list", Value::Dict(_) => "dict",
-                    Value::Tuple(_) => "tuple", Value::Module(_) => "module",
+                    Value::Tuple(_) => "tuple", Value::Reference(_, _) => "reference", Value::Module(_) => "module",
                     Value::FunctionRef(_, _) => "function", Value::DeviceRoot => "device_namespace",
                     Value::DeviceModule(_) => "device_module", Value::DeviceFunction(_, _) => "function", Value::StdRoot => "module_namespace", Value::StdModule(_) => "module", Value::StdFunction(_, _) => "function", Value::Nil => "nil",
                 };
@@ -1397,18 +1481,34 @@ impl Interpreter {
                 }
                 self.scopes.push(HashMap::new());
                 for (index, (param, value)) in function.params.iter().zip(args.into_iter()).enumerate() {
-                    if !runtime_type_matches(&value, &param.ty.name) {
+                    let expected = param.ty.name.as_str();
+                    let valid = if let Some(inner) = expected.strip_prefix("&mut ") {
+                        mutable_references[index].is_some() && runtime_type_matches(&value, inner)
+                    } else if let Some(inner) = expected.strip_prefix('&') {
+                        (mutable_references[index].is_some() || shared_references[index].is_some())
+                            && runtime_type_matches(&value, inner)
+                    } else {
+                        runtime_type_matches(&value, expected)
+                    };
+                    if !valid {
                         self.scopes.pop();
                         return Err(self.error(&format!("function '{name}' parameter '{}' expects {}, found {}", param.name, param.ty.name, runtime_type_name(&value)), param.span));
                     }
                     let is_mutable_reference = mutable_references[index].is_some();
+                    let expects_shared = expected.starts_with('&') && !expected.starts_with("&mut ");
+                    let expects_mutable = expected.starts_with("&mut ");
                     let cell = mutable_references[index].clone()
                         .or_else(|| shared_references[index].clone())
                         .unwrap_or_else(|| Rc::new(RefCell::new(value)));
-                    let mutable = is_mutable_reference || shared_references[index].is_none();
-                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference: shared_references[index].is_some() });
+                    let mutable = if expects_shared { false } else if expects_mutable { true } else { is_mutable_reference || shared_references[index].is_none() };
+                    let read_only_reference = expects_shared || shared_references[index].is_some();
+                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference });
                 }
+                self.return_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with('&')));
+                self.return_mutable_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with("&mut ")));
                 let result = self.execute_block(&function.body, false);
+                self.return_mutable_reference_scopes.pop();
+                self.return_reference_scopes.pop();
                 self.scopes.pop();
                 let value = match result? { Flow::Continue => Value::Nil, Flow::Return(value) => value };
                 if let Some(expected) = &function.return_type {
@@ -1467,6 +1567,7 @@ impl Interpreter {
             Value::List(v) => !v.borrow().is_empty(),
             Value::Dict(v) => !v.borrow().is_empty(),
             Value::Tuple(v) => !v.is_empty(),
+            Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| self.truthy(&cell.borrow())),
             Value::Module(_) | Value::FunctionRef(_, _) | Value::DeviceRoot | Value::DeviceModule(_) | Value::DeviceFunction(_, _) | Value::StdRoot | Value::StdModule(_) | Value::StdFunction(_, _) => true,
             Value::Nil => false,
         }
@@ -1620,6 +1721,7 @@ fn value_to_json(value: &Value, depth: usize) -> Result<serde_json::Value, Strin
         Value::String(v) => J::String(v.clone()),
         Value::List(v) => J::Array(v.borrow().iter().map(|x| value_to_json(x, depth+1)).collect::<Result<_,_>>()?),
         Value::Tuple(v) => J::Array(v.iter().map(|x| value_to_json(x, depth+1)).collect::<Result<_,_>>()?),
+        Value::Reference(_, _) => return Err("references cannot be serialized".into()),
         Value::Dict(v) => J::Object(v.borrow().iter().map(|(k,x)| Ok((k.clone(),value_to_json(x,depth+1)?))).collect::<Result<_,String>>()?),
         _ => return Err("runtime objects and functions cannot be encoded as JSON".into()),
     })
@@ -1697,6 +1799,27 @@ mod tests {
         vm.execute(&program)
     }
 
+
+    #[test]
+    fn reference_return_preserves_caller_cell_identity() {
+        let source = "function forward(value: &String) -> &String:\n    return value\nfunction consume(value: &String):\n    print(value)\nlet message = \"alive\"\nconsume(forward(&message))\n";
+        assert_eq!(run(source).unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn mutable_reference_return_can_be_forwarded_and_mutates_original_owner() {
+        let source = "function forward(value: &mut String) -> &mut String:\n    return value\nfunction update(value: &mut String):\n    value = \"changed\"\nmut message = \"before\"\nupdate(forward(&mut message))\nmessage\n";
+        assert_eq!(run(source).unwrap(), Value::String("changed".into()));
+    }
+
+    #[test]
+    fn returned_reference_does_not_keep_a_local_owner_alive() {
+        let source = "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\nlet message = \"alive\"\nlet result = escape(&message)\n";
+        let result = run(source);
+        // Without the static checker, the runtime's weak reference must still
+        // become unusable once the function's local binding has been dropped.
+        assert!(result.is_err() || matches!(result, Ok(Value::Reference(reference, _)) if reference.upgrade().is_none()));
+    }
 
     #[test]
     fn std_json_round_trips_nested_values_and_rejects_invalid_input() {

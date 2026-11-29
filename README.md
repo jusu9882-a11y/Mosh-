@@ -15,6 +15,36 @@ Mosh source files use the `.mosh` extension. The `@` character starts a comment.
 
 There is no LLVM backend, bytecode VM, native executable output, or compiler command in the current Mosh release direction. Existing lexer, parser, semantic-analysis, and type-checking code is used to support interpretation and diagnostics; it must not be described as native compilation.
 
+## Reference parameter contracts
+
+The static type checker supports call-scoped reference parameters:
+
+- `value: &T` accepts `&place` and `&mut place` (a mutable reference may be reborrowed as shared).
+- `value: &mut T` accepts only `&mut place`.
+- A reference parameter must be called with an explicit borrow; passing an ordinary value is a type error.
+- For backward compatibility, existing value-typed parameters still accept temporary explicit borrows; new code should use `&T` or `&mut T` to declare the contract.
+- Multiple shared borrows may coexist. The ownership checker rejects overlapping exclusive/shared or exclusive/exclusive borrows.
+- Reference values cannot be declared as local variables or nested in collection/tuple types.
+
+Example:
+
+```mosh
+function inspect(value: &String):
+    print(value)
+
+function update(value: &mut String):
+    value = "updated"
+
+let message = "hello"
+inspect(&message)
+mut editable = "before"
+update(&mut editable)
+```
+
+**Lifetime-origin analysis:** the source ownership pass now assigns every declared reference parameter a symbolic origin tied to the caller's original owner. Forwarding `&value` from another reference parameter preserves that original origin rather than treating the forwarding parameter as a new owner. A reference-return body is checked against this provenance: returning an input reference is the only currently recognized safe origin; returning a local, temporary, or ordinary by-value parameter is rejected with an origin-specific diagnostic. Call-scoped borrows also retain and validate their origin until the call borrow scope closes.
+
+**Lifetime policy:** Mosh currently uses conservative single-origin elision for returned references: a function may return only a reference parameter (for example, `fn first(value: &String) -> &String` returns `value`). Returning a local, temporary, or ordinary by-value parameter is rejected. The interpreter carries returned references as non-owning weak handles to the original caller cell, so the returned reference cannot keep a dead local alive; dereferencing a dead origin fails at runtime. Reference values cannot be stored in local variables or aggregates and should be forwarded directly to another call. When a function has multiple reference inputs, the implementation does not infer an arbitrary origin; explicit named lifetime annotations and more general multi-input elision remain future work.
+
 ## Current interpreter features
 
 - Run a `.mosh` file with `mosh run file.mosh`.

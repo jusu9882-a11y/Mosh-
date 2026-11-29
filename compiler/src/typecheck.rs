@@ -16,6 +16,8 @@ enum Type {
     DictOf(Box<Type>, Box<Type>),
     Tuple,
     TupleOf(Vec<Type>),
+    SharedRef(Box<Type>),
+    MutableRef(Box<Type>),
     Unit,
     Unknown,
 }
@@ -56,6 +58,8 @@ impl fmt::Display for Type {
                 }
                 f.write_str(">")
             }
+            Self::SharedRef(inner) => write!(f, "&{inner}"),
+            Self::MutableRef(inner) => write!(f, "&mut {inner}"),
             Self::Unit => f.write_str("Unit"),
             Self::Unknown => f.write_str("an unknown type"),
         }
@@ -102,6 +106,7 @@ struct Checker {
     functions: HashMap<String, FunctionType>,
     errors: Vec<TypeError>,
     return_types: Vec<Type>,
+    reference_parameters: Vec<HashMap<String, bool>>,
     import_aliases: HashSet<String>,
 }
 
@@ -131,7 +136,8 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
             let result = return_type
                 .as_ref()
                 .map(|ty| checker.resolve_type(ty))
-                .unwrap_or(Some(Type::Unit));
+                .unwrap_or(Some(Type::Unit))
+                ;
             if parameters.len() == params.len() {
                 if let Some(result) = result {
                     if checker.functions.contains_key(name) {
@@ -171,9 +177,25 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
     }
 }
 
+fn argument_compatible(actual: &Type, expected: &Type) -> bool {
+    if type_compatible(actual, expected) { return true; }
+    // Preserve Mosh's pre-contract call-scoped borrow behavior for legacy
+    // value parameters. New reference contracts remain strict in the other
+    // direction: a value cannot satisfy an expected &T or &mut T parameter.
+    match actual {
+        Type::SharedRef(inner) | Type::MutableRef(inner)
+            if !matches!(expected, Type::SharedRef(_) | Type::MutableRef(_)) =>
+                type_compatible(inner, expected),
+        _ => false,
+    }
+}
+
 fn type_compatible(actual: &Type, expected: &Type) -> bool {
     if actual == &Type::Unknown || actual == expected { return true; }
     match (actual, expected) {
+        (Type::MutableRef(actual), Type::SharedRef(expected))
+        | (Type::SharedRef(actual), Type::SharedRef(expected))
+        | (Type::MutableRef(actual), Type::MutableRef(expected)) => type_compatible(actual, expected),
         (Type::ListOf(_), Type::List) | (Type::DictOf(_, _), Type::Dict) | (Type::TupleOf(_), Type::Tuple) => true,
         (Type::ListOf(actual), Type::ListOf(expected)) => type_compatible(actual, expected),
         (Type::DictOf(actual_key, actual_value), Type::DictOf(expected_key, expected_value)) =>
@@ -186,8 +208,24 @@ fn type_compatible(actual: &Type, expected: &Type) -> bool {
 
 /// Parse a complete type expression, splitting generic arguments only at
 /// their own nesting depth. This keeps List<Dict<String, List<Int>>> intact.
+fn type_contains_reference(ty: &Type) -> bool {
+    match ty {
+        Type::SharedRef(_) | Type::MutableRef(_) => true,
+        Type::ListOf(element) => type_contains_reference(element),
+        Type::DictOf(key, value) => type_contains_reference(key) || type_contains_reference(value),
+        Type::TupleOf(elements) => elements.iter().any(type_contains_reference),
+        _ => false,
+    }
+}
+
 fn parse_type_name(source: &str) -> Result<Type, String> {
     let source = source.trim();
+    if let Some(inner) = source.strip_prefix("&mut ") {
+        return Ok(Type::MutableRef(Box::new(parse_type_name(inner)?)));
+    }
+    if let Some(inner) = source.strip_prefix('&') {
+        return Ok(Type::SharedRef(Box::new(parse_type_name(inner)?)));
+    }
     let Some(open) = source.find('<') else {
         return Type::from_name(source)
             .ok_or_else(|| format!("unknown type '{source}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit"));
@@ -275,7 +313,16 @@ impl Checker {
 
     fn resolve_type(&mut self, syntax: &TypeExpr) -> Option<Type> {
         match parse_type_name(&syntax.name) {
-            Ok(ty) => Some(ty),
+            Ok(ty) => {
+                let inner_has_reference = match &ty {
+                    Type::SharedRef(inner) | Type::MutableRef(inner) => type_contains_reference(inner),
+                    other => type_contains_reference(other),
+                };
+                if inner_has_reference {
+                    self.error("references cannot be nested inside aggregate types", syntax.span);
+                    None
+                } else { Some(ty) }
+            }
             Err(message) => {
                 self.error(message, syntax.span);
                 None
@@ -404,6 +451,7 @@ impl Checker {
                 let signature = self.functions.get(name).cloned();
                 self.push_scope();
                 self.return_types.push(result.clone());
+                self.reference_parameters.push(params.iter().filter(|parameter| parameter.ty.name.starts_with('&')).map(|parameter| (parameter.name.clone(), parameter.ty.name.starts_with("&mut "))).collect());
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
                         if let Some(sig) = &signature {
@@ -417,9 +465,14 @@ impl Checker {
                                 );
                             }
                         }
+                        let (value_type, mutable) = match ty {
+                            Type::SharedRef(inner) => (*inner, false),
+                            Type::MutableRef(inner) => (*inner, true),
+                            other => (other, true),
+                        };
                         self.define(
                             &parameter.name,
-                            Variable { ty, mutable: true },
+                            Variable { ty: value_type, mutable },
                             parameter.span,
                         );
                     }
@@ -433,6 +486,7 @@ impl Checker {
                         *span,
                     );
                 }
+                self.reference_parameters.pop();
                 self.return_types.pop();
                 self.pop_scope();
                 let _ = span;
@@ -444,7 +498,12 @@ impl Checker {
                 value,
                 span,
             } => {
-                let annotation = ty.as_ref().and_then(|syntax| self.resolve_type(syntax));
+                let annotation = ty.as_ref().and_then(|syntax| self.resolve_type(syntax)).and_then(|resolved| {
+                    if matches!(resolved, Type::SharedRef(_) | Type::MutableRef(_)) {
+                        self.error("references may only be declared as function parameter types", ty.as_ref().expect("reference annotation exists").span);
+                        None
+                    } else { Some(resolved) }
+                });
                 let inferred = value.as_ref().map(|expr| self.expression(expr));
                 let final_type = match (annotation, inferred) {
                     (Some(expected), Some(actual)) => {
@@ -460,6 +519,9 @@ impl Checker {
                     (None, Some(actual)) => actual,
                     (None, None) => Type::Unknown,
                 };
+                if type_contains_reference(&final_type) {
+                    self.error("references cannot be stored in local variables; pass the returned reference directly to a call", *span);
+                }
                 self.define(
                     name,
                     Variable {
@@ -470,12 +532,30 @@ impl Checker {
                 );
             }
             Stmt::Return { value, span } => {
-                let actual = value
-                    .as_ref()
-                    .map(|expr| self.expression(expr))
-                    .unwrap_or(Type::Unit);
-                if let Some(expected) = self.return_types.last().cloned() {
-                    self.expect_type(actual, expected, *span, "return type mismatch");
+                let expected = self.return_types.last().cloned();
+                if let Some(expected @ (Type::SharedRef(_) | Type::MutableRef(_))) = expected {
+                    let returned_parameter = value.as_ref().and_then(|expr| match expr {
+                        Expr::Identifier { name, .. } if self.reference_parameters.last().is_some_and(|names| names.contains_key(name)) => Some(name),
+                        _ => None,
+                    });
+                    if let Some(name) = returned_parameter {
+                        let actual = self.lookup(name).map(|variable| variable.ty).unwrap_or(Type::Unknown);
+                        let requires_mutable = matches!(expected, Type::MutableRef(_));
+                        let source_is_mutable = self.reference_parameters.last().and_then(|params| params.get(name)).copied().unwrap_or(false);
+                        if requires_mutable && !source_is_mutable {
+                            self.error("cannot return &mut from a shared reference parameter", *span);
+                        }
+                        let inner = match expected { Type::SharedRef(inner) | Type::MutableRef(inner) => *inner, _ => unreachable!() };
+                        self.expect_type(actual, inner, *span, "returned reference target type mismatch");
+                    } else {
+                        let actual = value.as_ref().map(|expr| self.expression(expr)).unwrap_or(Type::Unit);
+                        self.expect_type(actual, expected, *span, "return type mismatch; reference must originate from a reference parameter");
+                    }
+                } else {
+                    let actual = value.as_ref().map(|expr| self.expression(expr)).unwrap_or(Type::Unit);
+                    if let Some(expected) = expected {
+                        self.expect_type(actual, expected, *span, "return type mismatch");
+                    }
                 }
             }
             Stmt::Raise { value, .. } => { let _ = self.expression(value); }
@@ -706,7 +786,15 @@ impl Checker {
                     {
                         Type::Bool
                     }
-                    TokenKind::Ampersand | TokenKind::Mut => operand_type.clone(),
+                    TokenKind::Ampersand => Type::SharedRef(Box::new(operand_type)),
+                    TokenKind::Mut => {
+                        if let Expr::Identifier { name, .. } = operand.as_ref() {
+                            if self.lookup(name).is_some_and(|variable| !variable.mutable) {
+                                self.error(format!("cannot mutably borrow immutable binding '{name}'"), *span);
+                            }
+                        }
+                        Type::MutableRef(Box::new(operand_type))
+                    },
                     TokenKind::Minus => {
                         self.error(
                             format!("unary '-' requires a numeric operand, found {operand_type}"),
@@ -975,12 +1063,12 @@ impl Checker {
                         for (index, argument) in arguments.iter().enumerate() {
                             let actual = self.expression(argument);
                             if let Some(expected) = signature.parameters.get(index).cloned() {
-                                self.expect_type(
-                                    actual,
-                                    expected,
-                                    expr_span(argument),
-                                    &format!("argument {} to '{name}'", index + 1),
-                                );
+                                if !argument_compatible(&actual, &expected) {
+                                    self.error(
+                                        format!("argument {} to '{name}': expected {expected}, found {actual}", index + 1),
+                                        expr_span(argument),
+                                    );
+                                }
                             }
                         }
                         signature.result
@@ -1540,6 +1628,70 @@ function main():
         assert!(checked("function inspect(value: String):\n    print(value)\nlet message = \"hello\"\ninspect(&message)\nprint(message)\n").is_ok());
         let errors = checked("function combine(left: String, right: String):\n    print(left)\n    print(right)\nlet message = \"hello\"\ncombine(&message, message)\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("cannot move 'message' while it is borrowed")));
+    }
+
+    #[test]
+    fn reference_parameter_contracts_require_explicit_matching_borrows() {
+        assert!(checked(
+            "function inspect(value: &String):\n    print(value)\nlet message = \"hello\"\ninspect(&message)\n"
+        ).is_ok());
+        let missing_borrow = checked(
+            "function inspect(value: &String):\n    print(value)\nlet message = \"hello\"\ninspect(message)\n"
+        ).unwrap_err();
+        assert!(missing_borrow.iter().any(|error| error.message.contains("argument 1 to 'inspect': expected &String, found String")));
+
+        assert!(checked(
+            "function update(value: &mut String):\n    value = \"updated\"\nmut message = \"hello\"\nupdate(&mut message)\n"
+        ).is_ok());
+        let shared_for_exclusive = checked(
+            "function update(value: &mut String):\n    value = \"updated\"\nmut message = \"hello\"\nupdate(&message)\n"
+        ).unwrap_err();
+        assert!(shared_for_exclusive.iter().any(|error| error.message.contains("expected &mut String, found &String")));
+    }
+
+    #[test]
+    fn mutable_reference_arguments_can_safely_reborrow_as_shared() {
+        assert!(checked(
+            "function inspect(value: &String):\n    print(value)\nfunction relay(value: &mut String):\n    inspect(&value)\nmut message = \"hello\"\nrelay(&mut message)\n"
+        ).is_ok());
+    }
+
+    #[test]
+    fn mutable_reference_parameters_can_be_forwarded_exclusively() {
+        assert!(checked(
+            "function increment(value: &mut Int):\n    value = value + 1\nfunction relay(value: &mut Int):\n    increment(&mut value)\nmut count = 1\nrelay(&mut count)\n"
+        ).is_ok());
+    }
+
+    #[test]
+    fn mutable_reference_return_is_tied_to_mutable_input() {
+        assert!(checked(
+            "function forward(value: &mut String) -> &mut String:\n    return value\nfunction update(value: &mut String):\n    value = \"updated\"\nmut message = \"before\"\nupdate(forward(&mut message))\n"
+        ).is_ok());
+        let errors = checked(
+            "function invalid(value: &String) -> &mut String:\n    return &mut value\n"
+        ).unwrap_err();
+        assert!(!errors.is_empty());
+    }
+
+    #[test]
+    fn references_cannot_be_stored_in_variables_or_nested_aggregates() {
+        let local = checked("let message = \"hello\"\nlet alias: &String\n");
+        assert!(local.unwrap_err().iter().any(|error| error.message.contains("references may only be declared as function parameter types")));
+        let nested = checked("function consume(values: List<&String>):\n    print(values)\n");
+        assert!(nested.unwrap_err().iter().any(|error| error.message.contains("references cannot be nested inside aggregate types")));
+        assert!(checked("function inspect(value: &List<String>):\n    print(value)\nlet values = [\"a\"]\ninspect(&values)\n").is_ok());
+    }
+
+    #[test]
+    fn reference_returns_are_allowed_only_from_reference_parameters() {
+        assert!(checked(
+            "function forward(value: &String) -> &String:\n    return value\nfunction consume(value: &String):\n    print(value)\nlet message = \"stable\"\nconsume(forward(&message))\n"
+        ).is_ok());
+        let errors = checked(
+            "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
     }
 
     #[test]
