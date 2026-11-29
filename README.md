@@ -45,7 +45,7 @@ update(&mut editable)
 
 **Lifetime policy:** Mosh currently uses conservative body-based origin inference for returned references: every return path must resolve to the same reference input parameter. A function may accept several reference inputs, but it must return the same one on every path; returning different inputs across branches is rejected as ambiguous. Returning a local, temporary, or ordinary by-value parameter is rejected. Forwarding through other reference-returning functions is tracked back to the original input. The interpreter carries returned references as non-owning weak handles to the original caller cell, so a reference cannot keep a dead local alive; dereferencing a dead origin fails at runtime. Reference values cannot be stored in local variables or aggregates and should be forwarded directly to another call. User-written named lifetime annotations, closure capture lifetimes, and reference-containing struct fields remain future work.
 
-Lexical owner scopes now have an explicit destruction check in the ownership engine. Scope exit atomically refuses to discard an owner while a borrow rooted in that scope remains active, then clears moved-state records for bindings whose lifetime has ended.
+Lexical owner scopes now have explicit destruction tracking in the ownership engine. Scope exit atomically refuses to destroy an owner while a borrow rooted in that scope remains active, marks successfully closed owners as out of scope, and rejects later reads or borrows through those owner identities. Moved-state records for dead bindings are cleared.
 
 ## Current interpreter features
 
