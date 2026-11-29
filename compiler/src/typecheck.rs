@@ -16,6 +16,8 @@ enum Type {
     DictOf(Box<Type>, Box<Type>),
     Tuple,
     TupleOf(Vec<Type>),
+    SharedRef(Box<Type>),
+    MutableRef(Box<Type>),
     Unit,
     Unknown,
 }
@@ -56,6 +58,8 @@ impl fmt::Display for Type {
                 }
                 f.write_str(">")
             }
+            Self::SharedRef(inner) => write!(f, "&{inner}"),
+            Self::MutableRef(inner) => write!(f, "&mut {inner}"),
             Self::Unit => f.write_str("Unit"),
             Self::Unknown => f.write_str("an unknown type"),
         }
@@ -174,6 +178,9 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
 fn type_compatible(actual: &Type, expected: &Type) -> bool {
     if actual == &Type::Unknown || actual == expected { return true; }
     match (actual, expected) {
+        (Type::MutableRef(actual), Type::SharedRef(expected))
+        | (Type::SharedRef(actual), Type::SharedRef(expected))
+        | (Type::MutableRef(actual), Type::MutableRef(expected)) => type_compatible(actual, expected),
         (Type::ListOf(_), Type::List) | (Type::DictOf(_, _), Type::Dict) | (Type::TupleOf(_), Type::Tuple) => true,
         (Type::ListOf(actual), Type::ListOf(expected)) => type_compatible(actual, expected),
         (Type::DictOf(actual_key, actual_value), Type::DictOf(expected_key, expected_value)) =>
@@ -188,6 +195,12 @@ fn type_compatible(actual: &Type, expected: &Type) -> bool {
 /// their own nesting depth. This keeps List<Dict<String, List<Int>>> intact.
 fn parse_type_name(source: &str) -> Result<Type, String> {
     let source = source.trim();
+    if let Some(inner) = source.strip_prefix("&mut ") {
+        return Ok(Type::MutableRef(Box::new(parse_type_name(inner)?)));
+    }
+    if let Some(inner) = source.strip_prefix('&') {
+        return Ok(Type::SharedRef(Box::new(parse_type_name(inner)?)));
+    }
     let Some(open) = source.find('<') else {
         return Type::from_name(source)
             .ok_or_else(|| format!("unknown type '{source}'; expected Int, Float, Bool, String, List, Dict, Tuple, or Unit"));
