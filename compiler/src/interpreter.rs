@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::fs;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -21,6 +21,9 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Dict(Rc<RefCell<HashMap<String, Value>>>),
     Tuple(Vec<Value>),
+    /// Non-owning reference returned from a function. Weak ownership ensures
+    /// a reference to a local cannot keep its dead stack binding alive.
+    Reference(Weak<RefCell<Value>>, bool),
     Module(Rc<RefCell<Interpreter>>),
     FunctionRef(Rc<RefCell<Interpreter>>, String),
     DeviceRoot,
@@ -77,6 +80,7 @@ impl PartialEq for Value {
             (Self::List(a), Self::List(b)) => *a.borrow() == *b.borrow(),
             (Self::Dict(a), Self::Dict(b)) => *a.borrow() == *b.borrow(),
             (Self::Tuple(a), Self::Tuple(b)) => a == b,
+            (Self::Reference(a, am), Self::Reference(b, bm)) => am == bm && Weak::ptr_eq(a, b),
             (Self::Module(a), Self::Module(b)) => Rc::ptr_eq(a, b),
             (Self::FunctionRef(a, an), Self::FunctionRef(b, bn)) => an == bn && Rc::ptr_eq(a, b),
             (Self::DeviceRoot, Self::DeviceRoot) => true,
@@ -120,6 +124,10 @@ impl fmt::Display for Value {
                 if values.len() == 1 { write!(f, ",")?; }
                 write!(f, ")")
             }
+            Self::Reference(reference, _) => match reference.upgrade() {
+                Some(value) => write!(f, "{}", value.borrow()),
+                None => write!(f, "<dangling reference>"),
+            },
             Self::Module(_) => write!(f, "<module>"),
             Self::FunctionRef(_, name) => write!(f, "<function {name}>"),
             Self::DeviceRoot => write!(f, "<device namespace>"),
@@ -213,6 +221,7 @@ fn runtime_type_name(value: &Value) -> &'static str {
         Value::List(_) => "List",
         Value::Dict(_) => "Dict",
         Value::Tuple(_) => "Tuple",
+        Value::Reference(_, _) => "Reference",
         Value::Nil => "Unit",
         Value::Module(_) => "Module",
         Value::FunctionRef(_, _) | Value::DeviceFunction(_, _) | Value::StdFunction(_, _) => "Function",
@@ -223,6 +232,18 @@ fn runtime_type_name(value: &Value) -> &'static str {
 
 fn runtime_type_matches(value: &Value, expected: &str) -> bool {
     let expected = expected.trim();
+    if let Some(inner) = expected.strip_prefix("&mut ") {
+        return matches!(value, Value::Reference(_, true)) && match value {
+            Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| runtime_type_matches(&cell.borrow(), inner)),
+            _ => false,
+        };
+    }
+    if let Some(inner) = expected.strip_prefix('&') {
+        return matches!(value, Value::Reference(_, _)) && match value {
+            Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| runtime_type_matches(&cell.borrow(), inner)),
+            _ => false,
+        };
+    }
     if let Some(inner) = expected.strip_prefix("List<").and_then(|s| s.strip_suffix('>')) {
         return match value {
             Value::List(values) => values.borrow().iter().all(|item| runtime_type_matches(item, inner)),
@@ -337,6 +358,12 @@ impl Interpreter {
             &format!("module '{}' failed: {error}", canonical.display()), span))?;
         self.module_cache.borrow_mut().insert(canonical, module.clone());
         Ok(module)
+    }
+
+    fn current_function_returns_reference(&self) -> bool {
+        // The function scope is the innermost scope; the declaration is
+        // available through the parameter bindings' reference flags.
+        self.scopes.last().is_some_and(|scope| scope.values().any(|binding| binding.read_only_reference))
     }
 
     fn execute_block(&mut self, statements: &[Stmt], scoped: bool) -> Result<Flow, RuntimeError> {
@@ -473,9 +500,36 @@ impl Interpreter {
                 }
             }
             Stmt::Return { value, span } => {
+                let returns_reference = self.scopes.iter().rev().find_map(|scope| {
+                    scope.values().next().map(|_| ())
+                }).is_some() && false;
                 let result = match value {
                     Some(expr) => {
                         let derived_from_shared = self.expression_contains_shared_collection_source(expr);
+                        if let Expr::Identifier { name, .. } = expr {
+                            if let Some(binding) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+                                // A reference-returning function returns a weak handle to
+                                // the parameter's original cell, never a copied value.
+                                if self.current_function_returns_reference() {
+                                    return Ok(Flow::Return(Value::Reference(
+                                        Rc::downgrade(&binding.value),
+                                        !binding.read_only_reference && binding.mutable,
+                                    )));
+                                }
+                            }
+                        }
+                        if let Expr::Unary { operator, operand, .. } = expr {
+                            if matches!(operator, TokenKind::Ampersand | TokenKind::Mut) {
+                                if let Expr::Identifier { name, .. } = operand.as_ref() {
+                                    if let Some(binding) = self.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+                                        return Ok(Flow::Return(Value::Reference(
+                                            Rc::downgrade(&binding.value),
+                                            *operator == TokenKind::Mut,
+                                        )));
+                                    }
+                                }
+                            }
+                        }
                         let result = self.eval(expr)?;
                         if derived_from_shared && Self::contains_mutable_collection(&result) {
                             return Err(self.error("cannot return a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
@@ -484,6 +538,7 @@ impl Interpreter {
                     }
                     None => Value::Nil,
                 };
+                let _ = returns_reference;
                 Ok(Flow::Return(result))
             },
             Stmt::For { name, iterable, body, span } => {
@@ -621,6 +676,14 @@ impl Interpreter {
             }
         }
         let value = self.eval(expr)?;
+        if let Value::Reference(reference, mutable) = value {
+            let cell = reference.upgrade().ok_or_else(|| self.error("returned reference origin is no longer alive", runtime_expr_span(expr)))?;
+            return if mutable {
+                Ok(RuntimeArgument::MutableReference(cell))
+            } else {
+                Ok(RuntimeArgument::SharedReference(cell))
+            };
+        }
         if self.read_only_root(expr).is_some() && matches!(value, Value::List(_) | Value::Dict(_)) {
             return Err(self.error("cannot pass a nested collection derived from a shared reference; this could let the collection escape its read-only borrow", runtime_expr_span(expr)));
         }
@@ -1620,6 +1683,7 @@ fn value_to_json(value: &Value, depth: usize) -> Result<serde_json::Value, Strin
         Value::String(v) => J::String(v.clone()),
         Value::List(v) => J::Array(v.borrow().iter().map(|x| value_to_json(x, depth+1)).collect::<Result<_,_>>()?),
         Value::Tuple(v) => J::Array(v.iter().map(|x| value_to_json(x, depth+1)).collect::<Result<_,_>>()?),
+        Value::Reference(_, _) => return Err("references cannot be serialized".into()),
         Value::Dict(v) => J::Object(v.borrow().iter().map(|(k,x)| Ok((k.clone(),value_to_json(x,depth+1)?))).collect::<Result<_,String>>()?),
         _ => return Err("runtime objects and functions cannot be encoded as JSON".into()),
     })
