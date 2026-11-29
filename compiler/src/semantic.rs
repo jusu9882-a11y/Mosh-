@@ -109,7 +109,7 @@ impl Analyzer {
     fn statement(&mut self, statement: &Stmt) {
         match statement {
             Stmt::Import { alias, span, .. } => {
-                if !self.define(alias, SymbolKind::Variable { mutable: false }) {
+                if !self.define(alias, SymbolKind::Variable { mutable: true }) {
                     self.error(format!("duplicate import alias '{alias}'"), *span);
                 }
             }
