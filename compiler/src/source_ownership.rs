@@ -259,8 +259,37 @@ impl Analyzer {
                 self.read_expression(callee);
                 let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name));
                 let mut active_borrows = Vec::new();
-                for argument in arguments {
-                    if builtin { self.read_expression(argument); continue; }
+                let mutating_collection_builtin = matches!(
+                    callee.as_ref(),
+                    Expr::Identifier { name, .. } if matches!(name.as_str(), "push" | "pop" | "remove")
+                );
+                for (argument_index, argument) in arguments.iter().enumerate() {
+                    if builtin {
+                        if mutating_collection_builtin && argument_index == 0 {
+                            self.read_expression(argument);
+                            if let Some(place) = self.place(argument) {
+                                if !self.is_mutable_place(&place) {
+                                    self.error(
+                                        format!("cannot mutate collection through immutable binding '{}'", place.root.split('#').next().unwrap_or(&place.root)),
+                                        expr_span(argument),
+                                    );
+                                    continue;
+                                }
+                                match self.state.borrow(place.clone(), BorrowKind::Exclusive) {
+                                    Ok(id) => active_borrows.push(id),
+                                    Err(error) => self.error(
+                                        error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)),
+                                        expr_span(argument),
+                                    ),
+                                }
+                            } else {
+                                self.error("mutating collection built-in requires a mutable named place", expr_span(argument));
+                            }
+                        } else {
+                            self.read_expression(argument);
+                        }
+                        continue;
+                    }
                     if let Expr::Unary { operator, operand, .. } = argument {
                         if *operator == crate::lexer::TokenKind::Ampersand || *operator == crate::lexer::TokenKind::Mut {
                             if let Some(place) = self.place(operand) {
