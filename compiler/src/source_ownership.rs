@@ -311,4 +311,9 @@ mod tests {
     fn function_bodies_have_independent_ownership_state() {
         assert!(check("let name = \"outer\"\nfunction consume(value: String):\n    print(value)\nprint(name)\n").is_ok());
     }
+    #[test]
+    fn mutable_reference_parameter_can_be_reborrowed_exclusively() {
+        assert!(check("function increment(value: Int):\\n    value = value + 1\\nfunction twice(value: Int):\\n    increment(&mut value)\\n    increment(&mut value)\\nmut count = 5\\ntwice(&mut count)\\n").is_ok());
+    }
+
 }
