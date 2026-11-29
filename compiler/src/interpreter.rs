@@ -2076,10 +2076,10 @@ message
 
     #[test]
     fn collection_helpers_do_not_alias_nested_mutable_values() {
-        let values_source = "mut data = {\\"nested\\": [1]}\\nmut extracted = values(data)\\npush(extracted[0], 2)\\nlen(data[\\"nested\\"])\\n";
+        let values_source = "mut data = {\"nested\": [1]}\nmut extracted = values(data)\npush(extracted[0], 2)\nlen(data[\"nested\"])\n";
         assert_eq!(run(values_source).unwrap(), Value::Integer(1));
 
-        let reverse_source = "mut data = [[1], [2]]\\nmut extracted = reverse(data)\\npush(extracted[0], 9)\\nlen(data[1])\\n";
+        let reverse_source = "mut data = [[1], [2]]\nmut extracted = reverse(data)\npush(extracted[0], 9)\nlen(data[1])\n";
         assert_eq!(run(reverse_source).unwrap(), Value::Integer(1));
     }
 
