@@ -463,6 +463,15 @@ impl Interpreter {
         Ok(())
     }
 
+    fn read_only_root(&self, expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Identifier { name, .. } => self.scopes.iter().rev()
+                .find_map(|scope| scope.get(name).filter(|binding| binding.read_only_reference).map(|_| name.as_str())),
+            Expr::Index { object, .. } | Expr::Member { object, .. } => self.read_only_root(object),
+            _ => None,
+        }
+    }
+
     fn eval_call_argument(&mut self, expr: &Expr) -> Result<RuntimeArgument, RuntimeError> {
         if let Expr::Unary { operator, operand, span } = expr {
             if *operator == TokenKind::Ampersand || *operator == TokenKind::Mut {
@@ -487,7 +496,21 @@ impl Interpreter {
                 return Err(self.error(&format!("undefined variable '{name}'"), *span));
             }
         }
-        self.eval(expr).map(RuntimeArgument::Value)
+        if let Expr::Identifier { name, .. } = expr {
+            for scope in self.scopes.iter().rev() {
+                if let Some(binding) = scope.get(name) {
+                    if binding.read_only_reference {
+                        return Ok(RuntimeArgument::SharedReference(binding.value.clone()));
+                    }
+                    break;
+                }
+            }
+        }
+        let value = self.eval(expr)?;
+        if self.read_only_root(expr).is_some() && matches!(value, Value::List(_) | Value::Dict(_)) {
+            return Err(self.error("cannot pass a nested collection derived from a shared reference; this could let the collection escape its read-only borrow", expr_span(expr)));
+        }
+        Ok(RuntimeArgument::Value(value))
     }
 
     fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
@@ -2176,6 +2199,38 @@ len(mounts) + len(alias_mounts)
         assert!(immutable.message.contains("cannot mutably borrow immutable variable 'count'"));
         let alias = run("function combine(left: Int, right: Int):\n    left = left + right\nmut count = 5\ncombine(&mut count, &count)\n").unwrap_err();
         assert!(alias.message.contains("conflicting reference arguments"));
+    }
+
+    #[test]
+    fn shared_reference_blocks_collection_mutators() {
+        let list = run("function inspect(values: List):\n    push(values, 9)\nmut items = [1, 2]\ninspect(&items)\n").unwrap_err();
+        assert!(list.message.contains("cannot mutate 'values' through a shared reference"));
+        let pop = run("function inspect(values: List):\n    pop(values)\nmut items = [1, 2]\ninspect(&items)\n").unwrap_err();
+        assert!(pop.message.contains("cannot mutate 'values' through a shared reference"));
+        let dict = run("function inspect(values: Dict):\n    remove(values, \"key\")\nmut items = {\"key\": 1}\ninspect(&items)\n").unwrap_err();
+        assert!(dict.message.contains("cannot mutate 'values' through a shared reference"));
+    }
+
+    #[test]
+    fn shared_reference_blocks_nested_collection_mutation() {
+        let assignment = run("function inspect(values: List):\n    values[0][0] = 8\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
+        assert!(assignment.message.contains("cannot mutate 'values' through a shared reference"));
+        let nested_push = run("function inspect(values: List):\n    push(values[0], 8)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
+        assert!(nested_push.message.contains("cannot pass a nested collection derived from a shared reference") || nested_push.message.contains("cannot mutate 'values' through a shared reference"));
+    }
+
+    #[test]
+    fn shared_reference_permissions_survive_forwarding_and_cannot_be_upgraded() {
+        let forwarded = run("function mutate(values: List):\n    push(values, 3)\nfunction forward(values: List):\n    mutate(values)\nmut items = [1]\nforward(&items)\n").unwrap_err();
+        assert!(forwarded.message.contains("cannot mutate 'values' through a shared reference"));
+        let upgrade = run("function upgrade(values: List):\n    mutate(&mut values)\nfunction mutate(values: List):\n    push(values, 3)\nmut items = [1]\nupgrade(&items)\n").unwrap_err();
+        assert!(upgrade.message.contains("cannot upgrade shared reference 'values'"));
+    }
+
+    #[test]
+    fn exclusive_reference_still_allows_collection_mutation() {
+        let source = "function append(values: List):\n    push(values, 2)\nmut items = [1]\nappend(&mut items)\nitems[1]\n";
+        assert_eq!(run(source).unwrap(), Value::Integer(2));
     }
 
 }
