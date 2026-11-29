@@ -2,8 +2,10 @@
 //!
 //! Non-Copy values (String and collection values) move when transferred into
 //! bindings, user-function parameters, or return values. Built-ins borrow their
-//! arguments for the duration of the call. An explicit `&value` is a shared
-//! borrow and is valid only as a call argument; references cannot escape calls.
+//! arguments for the duration of the call. Reference parameters preserve the
+//! caller's owner origin; returned references are allowed only when every normal
+//! return path resolves to the same live input-reference origin. References
+//! cannot be stored in local bindings or aggregates.
 use std::collections::{HashMap, HashSet};
 
 use crate::lexer::Span;
@@ -134,6 +136,8 @@ struct Analyzer {
     reference_returns: Vec<bool>,
     function_reference_returns: HashMap<String, usize>,
     function_parameter_mutability: HashMap<String, Vec<bool>>,
+    ambiguous_reference_returns: HashSet<String>,
+    incomplete_reference_returns: HashSet<String>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
@@ -145,14 +149,19 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
         if let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement {
             analyzer.function_returns.insert(name.clone(), ValueKind::from_type_name(&ty.name));
             if ty.name.starts_with('&') {
-                let returned = body.iter().filter_map(|child| match child {
-                    Stmt::Return { value: Some(Expr::Identifier { name, .. }), .. } => params.iter().position(|parameter| parameter.name == *name && parameter.ty.name.starts_with('&')),
-                    _ => None,
-                }).collect::<HashSet<_>>();
-                if returned.len() == 1 {
-                    if let Some(index) = returned.iter().next() {
-                        analyzer.function_reference_returns.insert(name.clone(), *index);
-                    }
+                if !block_always_returns(body) {
+                    analyzer.incomplete_reference_returns.insert(name.clone());
+                }
+                let mut returned = Vec::new();
+                collect_return_expressions(body, &mut returned);
+                let origins = returned.iter().map(|expr|
+                    parameter_origin_index(expr, params, &analyzer.function_reference_returns)
+                ).collect::<Vec<_>>();
+                let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
+                if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
+                    analyzer.function_reference_returns.insert(name.clone(), *distinct.iter().next().unwrap());
+                } else if !origins.is_empty() {
+                    analyzer.ambiguous_reference_returns.insert(name.clone());
                 }
             }
         }
@@ -171,16 +180,18 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
         for statement in &program.statements {
             let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement else { continue; };
             if !ty.name.starts_with('&') || analyzer.function_reference_returns.contains_key(name) { continue; }
-            for child in body {
-                let Stmt::Return { value: Some(Expr::Call { callee, arguments, .. }), .. } = child else { continue; };
-                let Expr::Identifier { name: callee_name, .. } = callee.as_ref() else { continue; };
-                let Some(callee_index) = analyzer.function_reference_returns.get(callee_name).copied() else { continue; };
-                let Some(Expr::Identifier { name: forwarded_name, .. }) = arguments.get(callee_index) else { continue; };
-                if let Some(parameter_index) = params.iter().position(|parameter| parameter.name == *forwarded_name && parameter.ty.name.starts_with('&')) {
-                    analyzer.function_reference_returns.insert(name.clone(), parameter_index);
-                    changed = true;
-                    break;
-                }
+            let mut returned = Vec::new();
+            collect_return_expressions(body, &mut returned);
+            let origins = returned.iter().map(|expr|
+                parameter_origin_index(expr, params, &analyzer.function_reference_returns)
+            ).collect::<Vec<_>>();
+            let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
+            if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
+                analyzer.function_reference_returns.insert(name.clone(), *distinct.iter().next().unwrap());
+                analyzer.ambiguous_reference_returns.remove(name);
+                changed = true;
+            } else if !origins.is_empty() {
+                analyzer.ambiguous_reference_returns.insert(name.clone());
             }
         }
     }
@@ -191,7 +202,70 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
     if analyzer.errors.is_empty() { Ok(()) } else { Err(analyzer.errors) }
 }
 
+fn collect_return_expressions<'a>(body: &'a [Stmt], output: &mut Vec<&'a Expr>) {
+    for statement in body {
+        match statement {
+            Stmt::Return { value: Some(value), .. } => output.push(value),
+            Stmt::If { then_body, else_body, .. } => {
+                collect_return_expressions(then_body, output);
+                if let Some(else_body) = else_body { collect_return_expressions(else_body, output); }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => collect_return_expressions(body, output),
+            Stmt::Try { body, catch_body, .. } => {
+                collect_return_expressions(body, output);
+                collect_return_expressions(catch_body, output);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn block_always_returns(body: &[Stmt]) -> bool {
+    for statement in body {
+        let definitely_returns = match statement {
+            Stmt::Return { .. } => true,
+            Stmt::If { then_body, else_body: Some(else_body), .. } =>
+                block_always_returns(then_body) && block_always_returns(else_body),
+            Stmt::Try { body, catch_body, .. } =>
+                block_always_returns(body) && block_always_returns(catch_body),
+            _ => false,
+        };
+        if definitely_returns { return true; }
+    }
+    false
+}
+
+fn parameter_origin_index(
+    expression: &Expr,
+    parameters: &[crate::parser::Parameter],
+    known_returns: &HashMap<String, usize>,
+) -> Option<usize> {
+    match expression {
+        Expr::Identifier { name, .. } => parameters.iter().position(|parameter|
+            parameter.name == *name && parameter.ty.name.starts_with('&')),
+        Expr::Unary { operand, .. } => parameter_origin_index(operand, parameters, known_returns),
+        Expr::Call { callee, arguments, .. } => {
+            let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
+            let index = *known_returns.get(name)?;
+            parameter_origin_index(arguments.get(index)?, parameters, known_returns)
+        }
+        _ => None,
+    }
+}
+
 impl Analyzer {
+    fn close_scope(&mut self, span: Span) {
+        let roots = self.binding_ids.last().map(|bindings| {
+            bindings.iter().map(|(name, id)| format!("{name}#{id}")).collect::<Vec<_>>()
+        }).unwrap_or_default();
+        if let Err(error) = self.state.end_scope(&roots) {
+            self.error(error.to_string(), span);
+        }
+        self.scopes.pop();
+        self.mutable_scopes.pop();
+        self.binding_ids.pop();
+    }
+
     fn error(&mut self, message: impl Into<String>, span: Span) {
         self.errors.push(SourceOwnershipError { message: message.into(), span });
     }
@@ -509,6 +583,9 @@ impl Analyzer {
             Stmt::Return { value: Some(value), span } => {
                 let expects_reference = self.reference_returns.last().copied().unwrap_or(false);
                 if expects_reference {
+                    if self.current_functions.last().is_some_and(|name| self.ambiguous_reference_returns.contains(name)) {
+                        self.error("reference return has multiple possible input origins; all return paths must use the same input reference", *span);
+                    }
                     let origin = self.reference_origin_of_expr(value);
                     match origin {
                         Some(origin @ ReferenceOrigin::Parameter { .. }) if self.origin_is_live(&origin) => {}
@@ -533,7 +610,10 @@ impl Analyzer {
                 } else { self.transfer(value); }
             },
             Stmt::Raise { value, .. } => self.read_expression(value),
-            Stmt::Function { name, params, return_type, body, .. } => {
+            Stmt::Function { name, params, return_type, body, span } => {
+                if self.incomplete_reference_returns.contains(name) {
+                    self.error("reference-returning function does not return a reference on every normal control-flow path", *span);
+                }
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
@@ -562,20 +642,16 @@ impl Analyzer {
                 }
                 self.reference_returns.pop();
                 self.current_functions.pop();
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
             }
-            Stmt::If { condition, then_body, else_body, .. } => {
+            Stmt::If { condition, then_body, else_body, span } => {
                 self.read_expression(condition);
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
                 for child in then_body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
                 let left = self.state.clone();
                 self.state = before.clone();
                 if let Some(body) = else_body {
@@ -589,19 +665,17 @@ impl Analyzer {
                 }
                 self.state = OwnershipState::join(&left, &self.state);
             }
-            Stmt::While { condition, body, .. } => {
+            Stmt::While { condition, body, span } => {
                 self.read_expression(condition);
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
                 for child in body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
                 self.state = OwnershipState::join(&before, &self.state);
             }
-            Stmt::For { name, iterable, body, .. } => {
+            Stmt::For { name, iterable, body, span } => {
                 self.read_expression(iterable);
                 let item_kind = match self.kind_of(iterable) {
                     ValueKind::List(element) => *element,
@@ -616,20 +690,16 @@ impl Analyzer {
                 self.binding_ids.push(HashMap::new());
                 self.bind(name, item_kind, false);
                 for child in body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
             }
-            Stmt::Try { body, catch_name, catch_body, .. } => {
+            Stmt::Try { body, catch_name, catch_body, span } => {
                 for child in body { self.statement(child); }
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
                 self.bind(catch_name, ValueKind::Copy, false);
                 for child in catch_body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
             }
             Stmt::Import { .. } | Stmt::Return { value: None, .. } => {}
         }
@@ -801,6 +871,26 @@ mod tests {
             "function invalid(value: String) -> &String:\n    return value\n"
         ).unwrap_err();
         assert!(owned_parameter.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
+    }
+
+    #[test]
+    fn reference_return_requires_every_normal_path_to_return() {
+        let errors = check(
+            "function maybe(flag: Bool, value: &String) -> &String:\n    if flag:\n        return value\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("does not return a reference on every normal control-flow path")));
+    }
+
+    #[test]
+    fn reference_return_origin_is_joined_across_control_flow_paths() {
+        assert!(check(
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\n    if flag:\n        return first\n    else:\n        return first\nfunction consume(value: &String):\n    print(value)\nlet message = \"stable\"\nconsume(choose(true, &message, &message))\n"
+        ).is_ok());
+
+        let errors = check(
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\n    if flag:\n        return first\n    else:\n        return second\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("multiple possible input origins")));
     }
 
     #[test]
