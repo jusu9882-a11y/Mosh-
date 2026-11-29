@@ -79,6 +79,7 @@ pub enum OwnershipError {
     ReadWhileExclusivelyBorrowed(Place),
     ConflictingBorrow(Place),
     UnknownBorrow(BorrowId),
+    BorrowedValueAtScopeExit(Place),
 }
 
 impl fmt::Display for OwnershipError {
@@ -90,6 +91,7 @@ impl fmt::Display for OwnershipError {
             Self::ReadWhileExclusivelyBorrowed(place) => write!(f, "cannot read '{}' while it is mutably borrowed", place.root),
             Self::ConflictingBorrow(place) => write!(f, "conflicting borrow of '{}'", place.root),
             Self::UnknownBorrow(id) => write!(f, "unknown borrow handle {}", id.0),
+            Self::BorrowedValueAtScopeExit(place) => write!(f, "cannot end the scope of '{}' while it is borrowed", place.root),
         }
     }
 }
@@ -194,6 +196,17 @@ impl OwnershipState {
         joined
     }
 
+    /// End a lexical binding scope. The operation is atomic: it refuses to
+    /// discard owner state while any place rooted in that scope is borrowed.
+    /// Moved-state records for dead bindings are removed after validation.
+    pub fn end_scope(&mut self, roots: &[String]) -> Result<(), OwnershipError> {
+        if let Some((place, _)) = self.borrows.values().find(|(place, _)| roots.contains(&place.root)) {
+            return Err(OwnershipError::BorrowedValueAtScopeExit(place.clone()));
+        }
+        self.moved.retain(|place| !roots.contains(&place.root));
+        Ok(())
+    }
+
     pub fn active_borrow_count(&self) -> usize { self.borrows.len() }
     pub fn moved_place_count(&self) -> usize { self.moved.len() }
 }
@@ -230,6 +243,19 @@ mod tests {
             state.read(&Place::new("items").index(3)),
             Err(OwnershipError::UseAfterMove(_))
         ));
+    }
+
+    #[test]
+    fn scope_exit_refuses_to_destroy_a_borrowed_owner_atomically() {
+        let mut state = OwnershipState::new();
+        let root = "temporary#7".to_owned();
+        let place = Place::new(root.clone());
+        let borrow = state.borrow(place.clone(), BorrowKind::Shared).unwrap();
+        state.move_out(Place::new("other#8")).unwrap();
+        assert!(matches!(state.end_scope(&[root.clone()]), Err(OwnershipError::BorrowedValueAtScopeExit(_))));
+        assert_eq!(state.active_borrow_count(), 1);
+        assert!(state.release(borrow).is_ok());
+        assert!(state.end_scope(&[root]).is_ok());
     }
 
     #[test]
