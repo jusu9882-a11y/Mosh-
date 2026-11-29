@@ -282,6 +282,20 @@ impl Analyzer {
                     } else { self.transfer(argument); }
                 }
                 for borrow in active_borrows { let _ = self.state.release(borrow); }
+
+                // Empty lists begin with an unknown element kind. Keep the
+                // ownership model in sync with first-push type inference so
+                // pop()/index projections are not incorrectly treated as Copy.
+                if matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "push") {
+                    if let [Expr::Identifier { name, .. }, value] = arguments.as_slice() {
+                        let pushed_kind = self.kind_of(value);
+                        if let Some(scope) = self.scopes.iter_mut().rev().find(|scope| scope.contains_key(name)) {
+                            if let Some(ValueKind::List(element)) = scope.get_mut(name) {
+                                **element = join_value_kinds((**element).clone(), pushed_kind);
+                            }
+                        }
+                    }
+                }
             }
             Expr::List { elements, .. } | Expr::Tuple { elements, .. } => {
                 for element in elements { self.read_expression(element); }
@@ -482,6 +496,14 @@ mod tests {
     #[test]
     fn function_return_annotations_preserve_nested_collection_ownership() {
         assert!(check("function build() -> List<List<String>>:\n    return [[\"owned\"]]\nlet rows = build()\nlet row = rows[0]\nprint(rows[0])\n").is_err());
+    }
+
+    #[test]
+    fn empty_list_push_inference_preserves_element_ownership() {
+        let errors = check("let items = []\npush(items, \"owned\")\nlet first = pop(items)\nlet second = first\nprint(first)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'first'")));
+
+        assert!(check("let items = []\npush(items, 7)\nlet first = pop(items)\nprint(first)\nprint(first)\n").is_ok());
     }
 
     #[test]
