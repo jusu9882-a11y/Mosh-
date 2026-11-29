@@ -1102,7 +1102,7 @@ impl Interpreter {
                     Value::Integer(_) => "int", Value::Float(_) => "float",
                     Value::String(_) => "string", Value::Boolean(_) => "bool",
                     Value::List(_) => "list", Value::Dict(_) => "dict",
-                    Value::Tuple(_) => "tuple", Value::Module(_) => "module",
+                    Value::Tuple(_) => "tuple", Value::Reference(_, _) => "reference", Value::Module(_) => "module",
                     Value::FunctionRef(_, _) => "function", Value::DeviceRoot => "device_namespace",
                     Value::DeviceModule(_) => "device_module", Value::DeviceFunction(_, _) => "function", Value::StdRoot => "module_namespace", Value::StdModule(_) => "module", Value::StdFunction(_, _) => "function", Value::Nil => "nil",
                 };
@@ -1537,6 +1537,7 @@ impl Interpreter {
             Value::List(v) => !v.borrow().is_empty(),
             Value::Dict(v) => !v.borrow().is_empty(),
             Value::Tuple(v) => !v.is_empty(),
+            Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| self.truthy(&cell.borrow())),
             Value::Module(_) | Value::FunctionRef(_, _) | Value::DeviceRoot | Value::DeviceModule(_) | Value::DeviceFunction(_, _) | Value::StdRoot | Value::StdModule(_) | Value::StdFunction(_, _) => true,
             Value::Nil => false,
         }
