@@ -106,7 +106,7 @@ struct Checker {
     functions: HashMap<String, FunctionType>,
     errors: Vec<TypeError>,
     return_types: Vec<Type>,
-    reference_parameters: Vec<HashSet<String>>,
+    reference_parameters: Vec<HashMap<String, bool>>,
     import_aliases: HashSet<String>,
 }
 
@@ -451,7 +451,7 @@ impl Checker {
                 let signature = self.functions.get(name).cloned();
                 self.push_scope();
                 self.return_types.push(result.clone());
-                self.reference_parameters.push(params.iter().filter(|parameter| parameter.ty.name.starts_with('&')).map(|parameter| parameter.name.clone()).collect());
+                self.reference_parameters.push(params.iter().filter(|parameter| parameter.ty.name.starts_with('&')).map(|parameter| (parameter.name.clone(), parameter.ty.name.starts_with("&mut "))).collect());
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
                         if let Some(sig) = &signature {
@@ -535,11 +535,16 @@ impl Checker {
                 let expected = self.return_types.last().cloned();
                 if let Some(expected @ (Type::SharedRef(_) | Type::MutableRef(_))) = expected {
                     let returned_parameter = value.as_ref().and_then(|expr| match expr {
-                        Expr::Identifier { name, .. } if self.reference_parameters.last().is_some_and(|names| names.contains(name)) => Some(name),
+                        Expr::Identifier { name, .. } if self.reference_parameters.last().is_some_and(|names| names.contains_key(name)) => Some(name),
                         _ => None,
                     });
                     if let Some(name) = returned_parameter {
                         let actual = self.lookup(name).map(|variable| variable.ty).unwrap_or(Type::Unknown);
+                        let requires_mutable = matches!(expected, Type::MutableRef(_));
+                        let source_is_mutable = self.reference_parameters.last().and_then(|params| params.get(name)).copied().unwrap_or(false);
+                        if requires_mutable && !source_is_mutable {
+                            self.error("cannot return &mut from a shared reference parameter", *span);
+                        }
                         let inner = match expected { Type::SharedRef(inner) | Type::MutableRef(inner) => *inner, _ => unreachable!() };
                         self.expect_type(actual, inner, *span, "returned reference target type mismatch");
                     } else {
@@ -782,7 +787,14 @@ impl Checker {
                         Type::Bool
                     }
                     TokenKind::Ampersand => Type::SharedRef(Box::new(operand_type)),
-                    TokenKind::Mut => Type::MutableRef(Box::new(operand_type)),
+                    TokenKind::Mut => {
+                        if let Expr::Identifier { name, .. } = operand.as_ref() {
+                            if self.lookup(name).is_some_and(|variable| !variable.mutable) {
+                                self.error(format!("cannot mutably borrow immutable binding '{name}'"), *span);
+                            }
+                        }
+                        Type::MutableRef(Box::new(operand_type))
+                    },
                     TokenKind::Minus => {
                         self.error(
                             format!("unary '-' requires a numeric operand, found {operand_type}"),
