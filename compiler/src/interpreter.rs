@@ -1482,10 +1482,10 @@ impl Interpreter {
                 self.scopes.push(HashMap::new());
                 for (index, (param, value)) in function.params.iter().zip(args.into_iter()).enumerate() {
                     let expected = param.ty.name.as_str();
-                    let valid = if let Some(inner) = expected.strip_prefix("&mut ") {
-                        mutable_references[index].is_some() && runtime_type_matches(&value, inner)
-                    } else if let Some(inner) = expected.strip_prefix('&') {
-                        (mutable_references[index].is_some() || shared_references[index].is_some())
+                    let reference_contract = crate::parser::reference_type_parts(expected);
+                    let valid = if let Some((_, requires_mutable, inner)) = reference_contract {
+                        let has_reference = mutable_references[index].is_some() || shared_references[index].is_some();
+                        has_reference && (!requires_mutable || mutable_references[index].is_some())
                             && runtime_type_matches(&value, inner)
                     } else {
                         runtime_type_matches(&value, expected)
@@ -1495,8 +1495,8 @@ impl Interpreter {
                         return Err(self.error(&format!("function '{name}' parameter '{}' expects {}, found {}", param.name, param.ty.name, runtime_type_name(&value)), param.span));
                     }
                     let is_mutable_reference = mutable_references[index].is_some();
-                    let expects_shared = expected.starts_with('&') && !expected.starts_with("&mut ");
-                    let expects_mutable = expected.starts_with("&mut ");
+                    let expects_mutable = reference_contract.is_some_and(|(_, mutable, _)| mutable);
+                    let expects_shared = reference_contract.is_some_and(|(_, mutable, _)| !mutable);
                     let cell = mutable_references[index].clone()
                         .or_else(|| shared_references[index].clone())
                         .unwrap_or_else(|| Rc::new(RefCell::new(value)));
@@ -1505,7 +1505,7 @@ impl Interpreter {
                     self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference });
                 }
                 self.return_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with('&')));
-                self.return_mutable_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with("&mut ")));
+                self.return_mutable_reference_scopes.push(function.return_type.as_ref().and_then(|ty| crate::parser::reference_type_parts(&ty.name)).is_some_and(|(_, mutable, _)| mutable));
                 let result = self.execute_block(&function.body, false);
                 self.return_mutable_reference_scopes.pop();
                 self.return_reference_scopes.pop();
