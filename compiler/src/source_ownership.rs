@@ -198,7 +198,7 @@ impl Analyzer {
                     } else {
                         ValueKind::Copy
                     };
-                    self.bind(&parameter.name, kind, false);
+                    self.bind(&parameter.name, kind, true);
                 }
                 let outer_state = std::mem::take(&mut self.state);
                 for child in body { self.statement(child); }
