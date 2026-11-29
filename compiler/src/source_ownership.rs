@@ -402,6 +402,32 @@ mod tests {
     fn function_bodies_have_independent_ownership_state() {
         assert!(check("let name = \"outer\"\nfunction consume(value: String):\n    print(value)\nprint(name)\n").is_ok());
     }
+
+    #[test]
+    fn moving_nested_list_element_marks_only_that_projection_moved() {
+        let errors = check("mut matrix: List<List<String>> = [[\"owned\"]]\nlet row = matrix[0]\nprint(matrix[0])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'matrix'")));
+        assert!(check("mut numbers: List<Int> = [1, 2]\nlet first = numbers[0]\nprint(numbers[0])\n").is_ok());
+    }
+
+    #[test]
+    fn moving_nested_dictionary_value_tracks_its_projection() {
+        let errors = check("mut records: Dict<String, List<String>> = {\"items\": [\"owned\"]}\nlet items = records[\"items\"]\nprint(records[\"items\"])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'records'")));
+    }
+
+    #[test]
+    fn tuple_element_ownership_uses_the_selected_element_type() {
+        let errors = check("let pair: Tuple<Int, List<String>> = (1, [\"owned\"])\nlet items = pair[1]\nprint(pair[1])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'pair'")));
+        assert!(check("let pair: Tuple<Int, String> = (1, \"copy\")\nlet number = pair[0]\nprint(pair[0])\n").is_ok());
+    }
+
+    #[test]
+    fn function_return_annotations_preserve_nested_collection_ownership() {
+        assert!(check("function build() -> List<List<String>>:\n    return [[\"owned\"]]\nlet rows = build()\nlet row = rows[0]\nprint(rows[0])\n").is_err());
+    }
+
     #[test]
     fn mutable_reference_parameter_can_be_reborrowed_exclusively() {
         assert!(check("function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\n").is_ok());
