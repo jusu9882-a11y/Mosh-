@@ -21,8 +21,8 @@ pub struct SourceOwnershipError {
 /// values and therefore remain valid only while that parameter binding is active.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ReferenceOrigin {
-    Local { binding_id: u64, scope_depth: usize },
-    Parameter { binding_id: u64, function: String, parameter: String },
+    Local { binding_id: u64, scope_depth: usize, owner_name: String },
+    Parameter { binding_id: u64, function: String, parameter: String, owner_name: String },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -133,6 +133,7 @@ struct Analyzer {
     current_functions: Vec<String>,
     reference_returns: Vec<bool>,
     function_reference_returns: HashMap<String, usize>,
+    function_parameter_mutability: HashMap<String, Vec<bool>>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
@@ -154,6 +155,14 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
                     }
                 }
             }
+        }
+    }
+    for statement in &program.statements {
+        if let Stmt::Function { name, params, .. } = statement {
+            analyzer.function_parameter_mutability.insert(
+                name.clone(),
+                params.iter().map(|parameter| parameter.ty.name.starts_with("&mut ")).collect(),
+            );
         }
     }
     let mut changed = true;
@@ -262,7 +271,15 @@ impl Analyzer {
             return Some(origin.clone());
         }
         let scope_depth = self.binding_ids.iter().position(|scope| scope.get(name) == Some(&binding_id))?;
-        Some(ReferenceOrigin::Local { binding_id, scope_depth })
+        Some(ReferenceOrigin::Local { binding_id, scope_depth, owner_name: name.to_owned() })
+    }
+
+    fn place_for_origin(origin: &ReferenceOrigin) -> Place {
+        match origin {
+            ReferenceOrigin::Local { binding_id, owner_name, .. }
+            | ReferenceOrigin::Parameter { binding_id, owner_name, .. } =>
+                Place::new(format!("{owner_name}#{binding_id}")),
+        }
     }
 
     fn origin_is_live(&self, origin: &ReferenceOrigin) -> bool {
@@ -275,7 +292,7 @@ impl Analyzer {
 
     fn origin_description(origin: &ReferenceOrigin) -> String {
         match origin {
-            ReferenceOrigin::Local { binding_id, scope_depth } =>
+            ReferenceOrigin::Local { binding_id, scope_depth, .. } =>
                 format!("local owner (binding #{binding_id}, scope {scope_depth})"),
             ReferenceOrigin::Parameter { function, parameter, .. } =>
                 format!("input reference '{parameter}' of function '{function}'"),
@@ -392,11 +409,39 @@ impl Analyzer {
                                     BorrowKind::Shared
                                 };
                                 match self.state.borrow(place.clone(), kind) {
-                                    Ok(id) => active_borrows.push(id),
+                                    Ok(id) => {
+                                        active_borrows.push(id);
+                                        if let Some(origin) = self.reference_origin(&place) {
+                                            active_origins.push((origin, expr_span(argument)));
+                                        }
+                                    },
                                     Err(error) => self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(argument)),
                                 }
                             } else { self.error("borrow requires a named place", expr_span(argument)); }
                         } else { self.transfer(argument); }
+                    } else if let Some(origin) = self.reference_origin_of_expr(argument) {
+                        self.transfer(argument);
+                        let place = Self::place_for_origin(&origin);
+                        let expects_mutable = match callee.as_ref() {
+                            Expr::Identifier { name, .. } => self.function_parameter_mutability.get(name)
+                                .and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false),
+                            _ => false,
+                        };
+                        let kind = if expects_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
+                        if expects_mutable && !self.is_mutable_place(&place) {
+                            self.error(
+                                format!("cannot exclusively borrow immutable reference origin '{}'", place.root.split('#').next().unwrap_or(&place.root)),
+                                expr_span(argument),
+                            );
+                        } else {
+                            match self.state.borrow(place, kind) {
+                                Ok(id) => {
+                                    active_borrows.push(id);
+                                    active_origins.push((origin, expr_span(argument)));
+                                }
+                                Err(error) => self.error(error.to_string(), expr_span(argument)),
+                            }
+                        }
                     } else { self.transfer(argument); }
                 }
                 for (origin, origin_span) in &active_origins {
@@ -503,6 +548,7 @@ impl Analyzer {
                             binding_id: id,
                             function: name.clone(),
                             parameter: parameter.name.clone(),
+                            owner_name: parameter.name.clone(),
                         });
                     }
                 }
