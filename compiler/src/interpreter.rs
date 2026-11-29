@@ -337,7 +337,14 @@ impl Interpreter {
             }
             Stmt::Let { name, mutable, value, span, .. } => {
                 let value = match value {
-                    Some(expr) => self.eval(expr)?,
+                    Some(expr) => {
+                        let derived_from_shared = self.read_only_root(expr).is_some();
+                        let value = self.eval(expr)?;
+                        if derived_from_shared && Self::contains_mutable_collection(&value) {
+                            return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
+                        }
+                        value
+                    }
                     None => Value::Nil,
                 };
                 let scope = self.scopes.last_mut().expect("interpreter always has a scope");
@@ -348,7 +355,11 @@ impl Interpreter {
                 Ok(Flow::Continue)
             }
             Stmt::Assign { target, value, span } => {
+                let derived_from_shared = self.read_only_root(value).is_some();
                 let next = self.eval(value)?;
+                if derived_from_shared && Self::contains_mutable_collection(&next) {
+                    return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
+                }
                 match target {
                     Expr::Identifier { name, .. } => {
                         for scope in self.scopes.iter_mut().rev() {
@@ -423,10 +434,20 @@ impl Interpreter {
                     }
                 }
             }
-            Stmt::Return { value, .. } => Ok(Flow::Return(match value {
-                Some(expr) => self.eval(expr)?,
-                None => Value::Nil,
-            })),
+            Stmt::Return { value, span } => {
+                let result = match value {
+                    Some(expr) => {
+                        let derived_from_shared = self.read_only_root(expr).is_some();
+                        let result = self.eval(expr)?;
+                        if derived_from_shared && Self::contains_mutable_collection(&result) {
+                            return Err(self.error("cannot return a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
+                        }
+                        result
+                    }
+                    None => Value::Nil,
+                };
+                Ok(Flow::Return(result))
+            },
             Stmt::For { name, iterable, body, span } => {
                 let values = match self.eval(iterable)? {
                     Value::List(values) => values.borrow().clone(),
@@ -479,6 +500,14 @@ impl Interpreter {
             }
         }
         Ok(())
+    }
+
+    fn contains_mutable_collection(value: &Value) -> bool {
+        match value {
+            Value::List(_) | Value::Dict(_) => true,
+            Value::Tuple(values) => values.iter().any(Self::contains_mutable_collection),
+            _ => false,
+        }
     }
 
     fn read_only_root<'a>(&self, expr: &'a Expr) -> Option<&'a str> {
@@ -2249,6 +2278,16 @@ len(mounts) + len(alias_mounts)
     fn exclusive_reference_still_allows_collection_mutation() {
         let source = "function append(values: List):\n    push(values, 2)\nmut items = [1]\nappend(&mut items)\nitems[1]\n";
         assert_eq!(run(source).unwrap(), Value::Integer(2));
+    }
+
+    #[test]
+    fn shared_reference_collections_cannot_escape_through_local_aliases_or_returns() {
+        let alias = run("function inspect(values: List):\n    let alias = values\n    push(alias, 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(alias.message.contains("cannot store a collection derived from a shared reference"));
+        let nested_alias = run("function inspect(values: List):\n    let alias = values[0]\n    push(alias, 9)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
+        assert!(nested_alias.message.contains("cannot store a collection derived from a shared reference"));
+        let returned = run("function expose(values: List):\n    return values\nmut items = [1]\nlet alias = expose(&items)\n").unwrap_err();
+        assert!(returned.message.contains("cannot return a collection derived from a shared reference"));
     }
 
 }
