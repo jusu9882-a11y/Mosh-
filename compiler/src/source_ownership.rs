@@ -158,7 +158,7 @@ impl Analyzer {
             Expr::Identifier { name, .. } => self.scopes.iter().rev().find_map(|scope| scope.get(name).cloned()).unwrap_or(ValueKind::Unknown),
             Expr::Unary { operand, .. } => self.kind_of(operand),
             Expr::Index { object, index, .. } => self.kind_of(object).indexed(index),
-            Expr::Call { callee, arguments, .. } => {
+            Expr::Call { callee, arguments, span } => {
                 if let Expr::Identifier { name, .. } = callee.as_ref() {
                     match name.as_str() {
                         "pop" => arguments.first().map(|arg| self.kind_of(arg).indexed(&Expr::Integer { value: "0".into(), span: expr_span(arg) })).unwrap_or(ValueKind::Unknown),
@@ -255,7 +255,7 @@ impl Analyzer {
                 self.read_expression(operand);
             },
             Expr::Binary { left, right, .. } => { self.read_expression(left); self.read_expression(right); }
-            Expr::Call { callee, arguments, .. } => {
+            Expr::Call { callee, arguments, span, .. } => {
                 self.read_expression(callee);
                 let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name));
                 let mut active_borrows = Vec::new();
@@ -307,7 +307,9 @@ impl Analyzer {
                         } else { self.transfer(argument); }
                     } else { self.transfer(argument); }
                 }
-                for borrow in active_borrows { let _ = self.state.release(borrow); }
+                if let Err(error) = self.state.release_scope(&active_borrows) {
+                    self.error(format!("failed to close call borrow scope: {error}"), *span);
+                }
 
                 // Empty lists begin with an unknown element kind. Keep the
                 // ownership model in sync with first-push type inference so
