@@ -116,6 +116,25 @@ impl std::error::Error for RuntimeError {}
 struct Binding {
     value: Rc<RefCell<Value>>,
     mutable: bool,
+    read_only_reference: bool,
+}
+
+fn runtime_expr_span(expr: &Expr) -> Span {
+    match expr {
+        Expr::Identifier { span, .. }
+        | Expr::Integer { span, .. }
+        | Expr::Float { span, .. }
+        | Expr::String { span, .. }
+        | Expr::Boolean { span, .. }
+        | Expr::List { span, .. }
+        | Expr::Dict { span, .. }
+        | Expr::Tuple { span, .. }
+        | Expr::Unary { span, .. }
+        | Expr::Binary { span, .. }
+        | Expr::Call { span, .. }
+        | Expr::Member { span, .. }
+        | Expr::Index { span, .. } => *span,
+    }
 }
 
 enum RuntimeArgument {
@@ -305,7 +324,7 @@ impl Interpreter {
             Stmt::Import { path, alias, span } => {
                 let module = self.load_module(path, *span)?;
                 if self.scopes.last().is_some_and(|scope| scope.contains_key(alias)) { return Err(self.error(&format!("'{alias}' is already declared in this scope"), *span)); }
-                self.scopes.last_mut().expect("interpreter always has a scope").insert(alias.clone(), Binding { value: Rc::new(RefCell::new(Value::Module(module))), mutable: false });
+                self.scopes.last_mut().expect("interpreter always has a scope").insert(alias.clone(), Binding { value: Rc::new(RefCell::new(Value::Module(module))), mutable: false, read_only_reference: false });
                 Ok(Flow::Continue)
             }
             Stmt::Function { name, params, return_type, body, .. } => {
@@ -318,22 +337,36 @@ impl Interpreter {
             }
             Stmt::Let { name, mutable, value, span, .. } => {
                 let value = match value {
-                    Some(expr) => self.eval(expr)?,
+                    Some(expr) => {
+                        let derived_from_shared = self.expression_contains_shared_collection_source(expr);
+                        let value = self.eval(expr)?;
+                        if derived_from_shared && Self::contains_mutable_collection(&value) {
+                            return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
+                        }
+                        value
+                    }
                     None => Value::Nil,
                 };
                 let scope = self.scopes.last_mut().expect("interpreter always has a scope");
                 if scope.contains_key(name) {
                     return Err(RuntimeError { message: format!("'{name}' is already declared in this scope"), code: "NAME_ALREADY_DECLARED".into(), span: *span });
                 }
-                scope.insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: *mutable });
+                scope.insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: *mutable, read_only_reference: false });
                 Ok(Flow::Continue)
             }
             Stmt::Assign { target, value, span } => {
+                let derived_from_shared = self.expression_contains_shared_collection_source(value);
                 let next = self.eval(value)?;
+                if derived_from_shared && Self::contains_mutable_collection(&next) {
+                    return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
+                }
                 match target {
                     Expr::Identifier { name, .. } => {
                         for scope in self.scopes.iter_mut().rev() {
                             if let Some(binding) = scope.get_mut(name) {
+                                if binding.read_only_reference {
+                                    return Err(RuntimeError { message: format!("cannot reassign shared reference parameter '{name}'"), code: "SHARED_REFERENCE_REASSIGNMENT".into(), span: *span });
+                                }
                                 if !binding.mutable {
                                     return Err(RuntimeError { message: format!("cannot assign to immutable variable '{name}'; declare it with 'mut'"), code: "IMMUTABLE_ASSIGNMENT".into(), span: *span });
                                 }
@@ -344,6 +377,7 @@ impl Interpreter {
                         Err(self.error(&format!("undefined variable '{name}'"), *span))
                     }
                     Expr::Index { object, index, .. } => {
+                        self.ensure_writable_place(object, *span)?;
                         let object = self.eval(object)?;
                         let index = self.eval(index)?;
                         match object {
@@ -395,7 +429,7 @@ impl Interpreter {
                         self.scopes.push(HashMap::new());
                         self.scopes.last_mut().unwrap().insert(
                             catch_name.clone(),
-                            Binding { value: Rc::new(RefCell::new(Value::String(error.to_string()))), mutable: false },
+                            Binding { value: Rc::new(RefCell::new(Value::String(error.to_string()))), mutable: false, read_only_reference: false },
                         );
                         let result = self.execute_block(catch_body, true);
                         self.scopes.pop();
@@ -403,10 +437,20 @@ impl Interpreter {
                     }
                 }
             }
-            Stmt::Return { value, .. } => Ok(Flow::Return(match value {
-                Some(expr) => self.eval(expr)?,
-                None => Value::Nil,
-            })),
+            Stmt::Return { value, span } => {
+                let result = match value {
+                    Some(expr) => {
+                        let derived_from_shared = self.expression_contains_shared_collection_source(expr);
+                        let result = self.eval(expr)?;
+                        if derived_from_shared && Self::contains_mutable_collection(&result) {
+                            return Err(self.error("cannot return a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
+                        }
+                        result
+                    }
+                    None => Value::Nil,
+                };
+                Ok(Flow::Return(result))
+            },
             Stmt::For { name, iterable, body, span } => {
                 let values = match self.eval(iterable)? {
                     Value::List(values) => values.borrow().clone(),
@@ -420,7 +464,7 @@ impl Interpreter {
                 }
                 for value in values {
                     self.scopes.push(HashMap::new());
-                    self.scopes.last_mut().unwrap().insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: false });
+                    self.scopes.last_mut().unwrap().insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: false, read_only_reference: false });
                     let result = self.execute_block(body, true);
                     self.scopes.pop();
                     if let flow @ Flow::Return(_) = result? { return Ok(flow); }
@@ -437,6 +481,66 @@ impl Interpreter {
         }).collect()
     }
 
+    fn ensure_writable_place(&self, expr: &Expr, span: Span) -> Result<(), RuntimeError> {
+        let root = match expr {
+            Expr::Identifier { name, .. } => Some(name.as_str()),
+            Expr::Index { object, .. } | Expr::Member { object, .. } => {
+                return self.ensure_writable_place(object, span);
+            }
+            _ => None,
+        };
+        if let Some(name) = root {
+            for scope in self.scopes.iter().rev() {
+                if let Some(binding) = scope.get(name) {
+                    if binding.read_only_reference {
+                        return Err(self.error(
+                            &format!("cannot mutate '{name}' through a shared reference; use '&mut'"),
+                            span,
+                        ));
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn contains_mutable_collection(value: &Value) -> bool {
+        match value {
+            Value::List(_) | Value::Dict(_) => true,
+            Value::Tuple(values) => values.iter().any(Self::contains_mutable_collection),
+            _ => false,
+        }
+    }
+
+    fn expression_contains_shared_collection_source(&self, expr: &Expr) -> bool {
+        if self.read_only_root(expr).is_some() { return true; }
+        match expr {
+            Expr::List { elements, .. } | Expr::Tuple { elements, .. } =>
+                elements.iter().any(|item| self.expression_contains_shared_collection_source(item)),
+            Expr::Dict { entries, .. } => entries.iter().any(|(key, value)|
+                self.expression_contains_shared_collection_source(key) || self.expression_contains_shared_collection_source(value)),
+            Expr::Unary { operand, .. } | Expr::Member { object: operand, .. } =>
+                self.expression_contains_shared_collection_source(operand),
+            Expr::Binary { left, right, .. } =>
+                self.expression_contains_shared_collection_source(left) || self.expression_contains_shared_collection_source(right),
+            Expr::Call { arguments, .. } =>
+                arguments.iter().any(|argument| self.expression_contains_shared_collection_source(argument)),
+            Expr::Index { object, index, .. } =>
+                self.expression_contains_shared_collection_source(object) || self.expression_contains_shared_collection_source(index),
+            _ => false,
+        }
+    }
+
+    fn read_only_root<'a>(&self, expr: &'a Expr) -> Option<&'a str> {
+        match expr {
+            Expr::Identifier { name, .. } => self.scopes.iter().rev()
+                .find_map(|scope| scope.get(name).filter(|binding| binding.read_only_reference).map(|_| name.as_str())),
+            Expr::Index { object, .. } | Expr::Member { object, .. } => self.read_only_root(object),
+            _ => None,
+        }
+    }
+
     fn eval_call_argument(&mut self, expr: &Expr) -> Result<RuntimeArgument, RuntimeError> {
         if let Expr::Unary { operator, operand, span } = expr {
             if *operator == TokenKind::Ampersand || *operator == TokenKind::Mut {
@@ -445,6 +549,9 @@ impl Interpreter {
                 };
                 for scope in self.scopes.iter().rev() {
                     if let Some(binding) = scope.get(name) {
+                        if *operator == TokenKind::Mut && binding.read_only_reference {
+                            return Err(self.error(&format!("cannot upgrade shared reference '{name}' to a mutable reference"), *span));
+                        }
                         if *operator == TokenKind::Mut && !binding.mutable {
                             return Err(self.error(&format!("cannot mutably borrow immutable variable '{name}'"), *span));
                         }
@@ -458,7 +565,21 @@ impl Interpreter {
                 return Err(self.error(&format!("undefined variable '{name}'"), *span));
             }
         }
-        self.eval(expr).map(RuntimeArgument::Value)
+        if let Expr::Identifier { name, .. } = expr {
+            for scope in self.scopes.iter().rev() {
+                if let Some(binding) = scope.get(name) {
+                    if binding.read_only_reference {
+                        return Ok(RuntimeArgument::SharedReference(binding.value.clone()));
+                    }
+                    break;
+                }
+            }
+        }
+        let value = self.eval(expr)?;
+        if self.read_only_root(expr).is_some() && matches!(value, Value::List(_) | Value::Dict(_)) {
+            return Err(self.error("cannot pass a nested collection derived from a shared reference; this could let the collection escape its read-only borrow", runtime_expr_span(expr)));
+        }
+        Ok(RuntimeArgument::Value(value))
     }
 
     fn eval(&mut self, expr: &Expr) -> Result<Value, RuntimeError> {
@@ -510,6 +631,11 @@ impl Interpreter {
                 self.binary(lhs, operator, rhs, *span)
             }
             Expr::Call { callee, arguments, span } => {
+                if let Expr::Identifier { name, .. } = callee.as_ref() {
+                    if matches!(name.as_str(), "push" | "pop" | "remove") {
+                        if let Some(target) = arguments.first() { self.ensure_writable_place(target, *span)?; }
+                    }
+                }
                 let args = arguments.iter().map(|arg| self.eval_call_argument(arg)).collect::<Result<Vec<_>, _>>()?;
                 match callee.as_ref() {
                     Expr::Identifier { name, .. } => self.call(name, args, *span),
@@ -1225,7 +1351,7 @@ impl Interpreter {
                         .or_else(|| shared_references[index].clone())
                         .unwrap_or_else(|| Rc::new(RefCell::new(value)));
                     let mutable = is_mutable_reference || shared_references[index].is_none();
-                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable });
+                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference: shared_references[index].is_some() });
                 }
                 let result = self.execute_block(&function.body, false);
                 self.scopes.pop();
@@ -2133,7 +2259,7 @@ len(mounts) + len(alias_mounts)
     #[test]
     fn shared_reference_parameter_cannot_reassign_its_binding() {
         let source = "function set_value(value: Int):\n    value = 9\nlet count = 5\nset_value(&count)\n";
-        assert!(run(source).unwrap_err().message.contains("immutable variable 'value'"));
+        assert!(run(source).unwrap_err().message.contains("cannot reassign shared reference parameter 'value'"));
     }
 
     #[test]
@@ -2142,6 +2268,60 @@ len(mounts) + len(alias_mounts)
         assert!(immutable.message.contains("cannot mutably borrow immutable variable 'count'"));
         let alias = run("function combine(left: Int, right: Int):\n    left = left + right\nmut count = 5\ncombine(&mut count, &count)\n").unwrap_err();
         assert!(alias.message.contains("conflicting reference arguments"));
+    }
+
+    #[test]
+    fn shared_reference_blocks_collection_mutators() {
+        let list = run("function inspect(values: List):\n    push(values, 9)\nmut items = [1, 2]\ninspect(&items)\n").unwrap_err();
+        assert!(list.message.contains("cannot mutate 'values' through a shared reference"));
+        let pop = run("function inspect(values: List):\n    pop(values)\nmut items = [1, 2]\ninspect(&items)\n").unwrap_err();
+        assert!(pop.message.contains("cannot mutate 'values' through a shared reference"));
+        let dict = run("function inspect(values: Dict):\n    remove(values, \"key\")\nmut items = {\"key\": 1}\ninspect(&items)\n").unwrap_err();
+        assert!(dict.message.contains("cannot mutate 'values' through a shared reference"));
+    }
+
+    #[test]
+    fn shared_reference_blocks_nested_collection_mutation() {
+        let assignment = run("function inspect(values: List):\n    values[0][0] = 8\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
+        assert!(assignment.message.contains("cannot mutate 'values' through a shared reference"));
+        let nested_push = run("function inspect(values: List):\n    push(values[0], 8)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
+        assert!(nested_push.message.contains("cannot pass a nested collection derived from a shared reference") || nested_push.message.contains("cannot mutate 'values' through a shared reference"));
+    }
+
+    #[test]
+    fn shared_reference_permissions_survive_forwarding_and_cannot_be_upgraded() {
+        let forwarded = run("function mutate(values: List):\n    push(values, 3)\nfunction forward(values: List):\n    mutate(values)\nmut items = [1]\nforward(&items)\n").unwrap_err();
+        assert!(forwarded.message.contains("cannot mutate 'values' through a shared reference"));
+        let upgrade = run("function upgrade(values: List):\n    mutate(&mut values)\nfunction mutate(values: List):\n    push(values, 3)\nmut items = [1]\nupgrade(&items)\n").unwrap_err();
+        assert!(upgrade.message.contains("cannot upgrade shared reference 'values'"));
+    }
+
+    #[test]
+    fn exclusive_reference_still_allows_collection_mutation() {
+        let source = "function append(values: List):\n    push(values, 2)\nmut items = [1]\nappend(&mut items)\nitems[1]\n";
+        assert_eq!(run(source).unwrap(), Value::Integer(2));
+    }
+
+    #[test]
+    fn shared_reference_collections_cannot_escape_through_local_aliases_or_returns() {
+        let alias = run("function inspect(values: List):\n    let alias = values\n    push(alias, 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(alias.message.contains("cannot store a collection derived from a shared reference"));
+        let nested_alias = run("function inspect(values: List):\n    let alias = values[0]\n    push(alias, 9)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
+        assert!(nested_alias.message.contains("cannot store a collection derived from a shared reference"));
+        let returned = run("function expose(values: List):\n    return values\nmut items = [1]\nlet alias = expose(&items)\n").unwrap_err();
+        assert!(returned.message.contains("cannot return a collection derived from a shared reference"));
+    }
+
+
+
+    #[test]
+    fn shared_reference_collections_cannot_escape_inside_aggregate_literals() {
+        let list = run("function inspect(values: List):\n    let alias = [values]\n    push(alias, 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(list.message.contains("cannot store a collection derived from a shared reference"));
+        let tuple = run("function inspect(values: List):\n    let alias = (values,)\n    push(alias[0], 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(tuple.message.contains("cannot store a collection derived from a shared reference"));
+        let dict = run("function inspect(values: List):\n    let alias = {\"nested\": values}\n    push(alias[\"nested\"], 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(dict.message.contains("cannot store a collection derived from a shared reference"));
     }
 
 }
