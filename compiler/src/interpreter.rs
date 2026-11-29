@@ -1801,6 +1801,12 @@ mod tests {
 
 
     #[test]
+    fn named_reference_lifetimes_execute_through_return_forwarding() {
+        let source = "function forward(value: &'a String) -> &'a String:\n    return value\nfunction consume(value: &'a String):\n    print(value)\nlet message = \"alive\"\nconsume(forward(&message))\n";
+        assert_eq!(run(source).unwrap(), Value::Nil);
+    }
+
+    #[test]
     fn reference_return_preserves_caller_cell_identity() {
         let source = "function forward(value: &String) -> &String:\n    return value\nfunction consume(value: &String):\n    print(value)\nlet message = \"alive\"\nconsume(forward(&message))\n";
         assert_eq!(run(source).unwrap(), Value::Nil);
