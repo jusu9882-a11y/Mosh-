@@ -255,7 +255,7 @@ impl Analyzer {
                 self.read_expression(operand);
             },
             Expr::Binary { left, right, .. } => { self.read_expression(left); self.read_expression(right); }
-            Expr::Call { callee, arguments, .. } => {
+            Expr::Call { callee, arguments, span, .. } => {
                 self.read_expression(callee);
                 let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name));
                 let mut active_borrows = Vec::new();
