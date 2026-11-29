@@ -450,6 +450,19 @@ mod tests {
     }
 
     #[test]
+    fn unannotated_function_results_are_treated_as_owned() {
+        let errors = check("function build():\n    return [\"owned\"]\nlet items = build()\nlet item = items[0]\nprint(items[0])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'items'")));
+    }
+
+    #[test]
+    fn unknown_values_are_not_assumed_copyable() {
+        let errors = check("let external = source.value\nlet moved = external\nprint(external)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'external'")));
+        assert!(check("let count = 10\nlet copy = count\nprint(count)\n").is_ok());
+    }
+
+    #[test]
     fn loop_bindings_preserve_element_ownership_kinds() {
         let errors = check("let matrix: List<List<String>> = [[\"owned\"]]\nfor row in matrix:\n    let extracted = row\n    print(row)\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'row'")));
