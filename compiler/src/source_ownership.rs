@@ -973,4 +973,31 @@ mod tests {
         ).is_err());
     }
 
+    #[test]
+    fn named_lifetime_returns_support_multiple_input_origins() {
+        assert!(check(
+            "function choose(flag: Bool, first: &'a String, second: &'a String) -> &'a String:\\n    if flag:\\n        return first\\n    else:\\n        return second\\nfunction consume(value: &'a String):\\n    print(value)\\nlet left = \\"left\\"\\nlet right = \\"right\\"\\nconsume(choose(true, &left, &right))\\n"
+        ).is_ok());
+
+        let unnamed = check(
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\\n    if flag:\\n        return first\\n    else:\\n        return second\\n"
+        ).unwrap_err();
+        assert!(unnamed.iter().any(|error| error.message.contains("multiple possible input origins")));
+    }
+
+    #[test]
+    fn multi_origin_lifetime_borrows_every_possible_owner() {
+        let errors = check(
+            "function choose(flag: Bool, first: &'a mut String, second: &'a mut String) -> &'a mut String:\\n    if flag:\\n        return first\\n    else:\\n        return second\\nfunction conflict(first: &'a mut String, second: &'a String):\\n    print(second)\\nmut left = \\"left\\"\\nmut right = \\"right\\"\\nconflict(choose(true, &mut left, &mut right), &left)\\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("conflicting borrow")));
+    }
+
+    #[test]
+    fn multi_origin_lifetimes_propagate_through_forwarding_functions() {
+        assert!(check(
+            "function choose(flag: Bool, first: &'a String, second: &'a String) -> &'a String:\\n    if flag:\\n        return first\\n    else:\\n        return second\\nfunction forward(flag: Bool, left: &'a String, right: &'a String) -> &'a String:\\n    return choose(flag, left, right)\\nfunction consume(value: &'a String):\\n    print(value)\\nlet left = \\"left\\"\\nlet right = \\"right\\"\\nconsume(forward(false, &left, &right))\\n"
+        ).is_ok());
+    }
+
 }
