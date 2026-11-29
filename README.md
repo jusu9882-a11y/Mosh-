@@ -22,6 +22,7 @@ The static type checker supports call-scoped reference parameters:
 - `value: &T` accepts `&place` and `&mut place` (a mutable reference may be reborrowed as shared).
 - `value: &mut T` accepts only `&mut place`.
 - A reference parameter must be called with an explicit borrow; passing an ordinary value is a type error.
+- For backward compatibility, existing value-typed parameters still accept temporary explicit borrows; new code should use `&T` or `&mut T` to declare the contract.
 - Multiple shared borrows may coexist. The ownership checker rejects overlapping exclusive/shared or exclusive/exclusive borrows.
 - Reference values cannot be declared as local variables or nested in collection/tuple types.
 
