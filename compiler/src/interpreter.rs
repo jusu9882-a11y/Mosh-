@@ -2332,7 +2332,7 @@ len(mounts) + len(alias_mounts)
     fn shared_reference_iteration_cannot_extract_nested_mutable_collections() {
         let error = run("function inspect(values: List):\n    for item in values:\n        push(item, 9)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
         assert!(error.message.contains("cannot iterate mutable nested collections through a shared reference"));
-        assert_eq!(run("function total(values: List):\n    let sum = 0\n    for item in values:\n        sum = sum + item\n    return sum\nlet items = [1, 2, 3]\ntotal(&items)\n").unwrap(), Value::Integer(6));
+        assert_eq!(run("function total(values: List):\n    mut sum = 0\n    for item in values:\n        sum = sum + item\n    return sum\nlet items = [1, 2, 3]\ntotal(&items)\n").unwrap(), Value::Integer(6));
     }
 
 }
