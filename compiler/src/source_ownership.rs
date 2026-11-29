@@ -300,6 +300,7 @@ impl Analyzer {
                 self.read_expression(callee);
                 let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name));
                 let mut active_borrows = Vec::new();
+                let mut active_origins: Vec<(ReferenceOrigin, Span)> = Vec::new();
                 let mutating_collection_builtin = matches!(
                     callee.as_ref(),
                     Expr::Identifier { name, .. } if matches!(name.as_str(), "push" | "pop" | "remove")
@@ -314,7 +315,12 @@ impl Analyzer {
                                 // Still model the operation as an exclusive access to catch
                                 // overlapping borrows and moved projections.
                                 match self.state.borrow(place.clone(), BorrowKind::Exclusive) {
-                                    Ok(id) => active_borrows.push(id),
+                                    Ok(id) => {
+                                        active_borrows.push(id);
+                                        if let Some(origin) = self.reference_origin(&place) {
+                                            active_origins.push((origin, expr_span(argument)));
+                                        }
+                                    },
                                     Err(error) => self.error(
                                         error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)),
                                         expr_span(argument),
@@ -347,6 +353,14 @@ impl Analyzer {
                             } else { self.error("borrow requires a named place", expr_span(argument)); }
                         } else { self.transfer(argument); }
                     } else { self.transfer(argument); }
+                }
+                for (origin, origin_span) in &active_origins {
+                    if !self.origin_is_live(origin) {
+                        self.error(
+                            format!("reference origin {} does not outlive this call", Self::origin_description(origin)),
+                            *origin_span,
+                        );
+                    }
                 }
                 if let Err(error) = self.state.release_scope(&active_borrows) {
                     self.error(format!("failed to close call borrow scope: {error}"), *span);
