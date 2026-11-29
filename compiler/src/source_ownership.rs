@@ -313,7 +313,7 @@ mod tests {
     }
     #[test]
     fn mutable_reference_parameter_can_be_reborrowed_exclusively() {
-        assert!(check("function increment(value: Int):\\n    value = value + 1\\nfunction twice(value: Int):\\n    increment(&mut value)\\n    increment(&mut value)\\nmut count = 5\\ntwice(&mut count)\\n").is_ok());
+        assert!(check("function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\n").is_ok());
     }
 
 }
