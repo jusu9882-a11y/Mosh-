@@ -307,7 +307,9 @@ impl Analyzer {
                         } else { self.transfer(argument); }
                     } else { self.transfer(argument); }
                 }
-                for borrow in active_borrows { let _ = self.state.release(borrow); }
+                if let Err(error) = self.state.release_scope(&active_borrows) {
+                    self.error(format!("failed to close call borrow scope: {error}"), *span);
+                }
 
                 // Empty lists begin with an unknown element kind. Keep the
                 // ownership model in sync with first-push type inference so
