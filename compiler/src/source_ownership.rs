@@ -24,13 +24,14 @@ enum ValueKind {
     Dict(Box<ValueKind>),
     Tuple(Vec<ValueKind>),
     Unknown,
+    UnknownOwned,
 }
 
 impl ValueKind {
     fn owns_data(&self) -> bool {
         match self {
             Self::Copy => false,
-            Self::Owned | Self::Unknown => true,
+            Self::Owned | Self::UnknownOwned => true,
             Self::List(_) | Self::Dict(_) | Self::Tuple(_) => true,
         }
     }
@@ -38,9 +39,9 @@ impl ValueKind {
     fn from_type_name(name: &str) -> Self {
         let name = name.trim();
         if name == "String" { return Self::Owned; }
-        if name == "List" { return Self::List(Box::new(Self::Unknown)); }
-        if name == "Dict" { return Self::Dict(Box::new(Self::Unknown)); }
-        if name == "Tuple" { return Self::Tuple(Vec::new()); }
+        if name == "List" { return Self::List(Box::new(Self::UnknownOwned)); }
+        if name == "Dict" { return Self::Dict(Box::new(Self::UnknownOwned)); }
+        if name == "Tuple" { return Self::Tuple(vec![Self::UnknownOwned]); }
         if let Some(inner) = generic_arguments(name, "List") {
             return Self::List(Box::new(Self::from_type_name(inner.first().map(String::as_str).unwrap_or(""))));
         }
@@ -64,6 +65,7 @@ impl ValueKind {
             Self::Owned => Self::Copy,
             Self::Copy => Self::Copy,
             Self::Unknown => Self::Unknown,
+            Self::UnknownOwned => Self::UnknownOwned,
         }
     }
 }
@@ -142,9 +144,20 @@ impl Analyzer {
                         "keys" => ValueKind::List(Box::new(ValueKind::Owned)),
                         "values" => match arguments.first().map(|arg| self.kind_of(arg)) {
                             Some(ValueKind::Dict(value)) => ValueKind::List(value),
-                            _ => ValueKind::List(Box::new(ValueKind::Unknown)),
+                            _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
                         },
-                        "range" | "sorted" | "reverse" => ValueKind::List(Box::new(ValueKind::Unknown)),
+                        "range" => ValueKind::List(Box::new(ValueKind::Copy)),
+                        "sorted" => arguments.first().map(|arg| match self.kind_of(arg) {
+                            ValueKind::List(element) => ValueKind::List(element),
+                            ValueKind::Tuple(elements) => ValueKind::List(Box::new(elements.first().cloned().unwrap_or(ValueKind::Copy))),
+                            _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
+                        }).unwrap_or(ValueKind::List(Box::new(ValueKind::UnknownOwned))),
+                        "reverse" => arguments.first().map(|arg| match self.kind_of(arg) {
+                            ValueKind::List(element) => ValueKind::List(element),
+                            ValueKind::Tuple(elements) => ValueKind::List(Box::new(elements.first().cloned().unwrap_or(ValueKind::Copy))),
+                            ValueKind::Owned => ValueKind::Owned,
+                            _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
+                        }).unwrap_or(ValueKind::List(Box::new(ValueKind::UnknownOwned))),
                         _ => self.function_returns.get(name).cloned().unwrap_or(ValueKind::Unknown),
                     }
                 } else { ValueKind::Unknown }
