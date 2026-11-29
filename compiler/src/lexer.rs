@@ -578,6 +578,15 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_named_lifetimes_only_after_reference_prefixes() {
+        assert_eq!(
+            kinds("&'alpha String\n"),
+            vec![TokenKind::Ampersand, TokenKind::Lifetime, TokenKind::Identifier, TokenKind::Newline, TokenKind::Eof]
+        );
+        assert_eq!(kinds("'ordinary string'\n")[0], TokenKind::String);
+    }
+
+    #[test]
     fn recognizes_provisional_keywords_and_ascii_identifiers() {
         assert_eq!(
             kinds(
