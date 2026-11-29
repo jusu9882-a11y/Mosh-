@@ -21,7 +21,7 @@ pub struct SourceOwnershipError {
 /// A reference's provenance is the original owner, not the local parameter
 /// name used to forward it. Parameter origins are symbolic links to caller-owned
 /// values and therefore remain valid only while that parameter binding is active.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ReferenceOrigin {
     Local { binding_id: u64, scope_depth: usize, owner_name: String },
     Parameter { binding_id: u64, function: String, parameter: String, owner_name: String },
