@@ -116,6 +116,7 @@ impl std::error::Error for RuntimeError {}
 struct Binding {
     value: Rc<RefCell<Value>>,
     mutable: bool,
+    read_only_reference: bool,
 }
 
 enum RuntimeArgument {
@@ -305,7 +306,7 @@ impl Interpreter {
             Stmt::Import { path, alias, span } => {
                 let module = self.load_module(path, *span)?;
                 if self.scopes.last().is_some_and(|scope| scope.contains_key(alias)) { return Err(self.error(&format!("'{alias}' is already declared in this scope"), *span)); }
-                self.scopes.last_mut().expect("interpreter always has a scope").insert(alias.clone(), Binding { value: Rc::new(RefCell::new(Value::Module(module))), mutable: false });
+                self.scopes.last_mut().expect("interpreter always has a scope").insert(alias.clone(), Binding { value: Rc::new(RefCell::new(Value::Module(module))), mutable: false, read_only_reference: false });
                 Ok(Flow::Continue)
             }
             Stmt::Function { name, params, return_type, body, .. } => {
@@ -325,7 +326,7 @@ impl Interpreter {
                 if scope.contains_key(name) {
                     return Err(RuntimeError { message: format!("'{name}' is already declared in this scope"), code: "NAME_ALREADY_DECLARED".into(), span: *span });
                 }
-                scope.insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: *mutable });
+                scope.insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: *mutable, read_only_reference: false });
                 Ok(Flow::Continue)
             }
             Stmt::Assign { target, value, span } => {
@@ -344,6 +345,7 @@ impl Interpreter {
                         Err(self.error(&format!("undefined variable '{name}'"), *span))
                     }
                     Expr::Index { object, index, .. } => {
+                        self.ensure_writable_place(object, *span)?;
                         let object = self.eval(object)?;
                         let index = self.eval(index)?;
                         match object {
@@ -395,7 +397,7 @@ impl Interpreter {
                         self.scopes.push(HashMap::new());
                         self.scopes.last_mut().unwrap().insert(
                             catch_name.clone(),
-                            Binding { value: Rc::new(RefCell::new(Value::String(error.to_string()))), mutable: false },
+                            Binding { value: Rc::new(RefCell::new(Value::String(error.to_string()))), mutable: false, read_only_reference: false },
                         );
                         let result = self.execute_block(catch_body, true);
                         self.scopes.pop();
@@ -420,7 +422,7 @@ impl Interpreter {
                 }
                 for value in values {
                     self.scopes.push(HashMap::new());
-                    self.scopes.last_mut().unwrap().insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: false });
+                    self.scopes.last_mut().unwrap().insert(name.clone(), Binding { value: Rc::new(RefCell::new(value)), mutable: false, read_only_reference: false });
                     let result = self.execute_block(body, true);
                     self.scopes.pop();
                     if let flow @ Flow::Return(_) = result? { return Ok(flow); }
@@ -437,6 +439,30 @@ impl Interpreter {
         }).collect()
     }
 
+    fn ensure_writable_place(&self, expr: &Expr, span: Span) -> Result<(), RuntimeError> {
+        let root = match expr {
+            Expr::Identifier { name, .. } => Some(name.as_str()),
+            Expr::Index { object, .. } | Expr::Member { object, .. } => {
+                return self.ensure_writable_place(object, span);
+            }
+            _ => None,
+        };
+        if let Some(name) = root {
+            for scope in self.scopes.iter().rev() {
+                if let Some(binding) = scope.get(name) {
+                    if binding.read_only_reference {
+                        return Err(self.error(
+                            &format!("cannot mutate '{name}' through a shared reference; use '&mut'"),
+                            span,
+                        ));
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn eval_call_argument(&mut self, expr: &Expr) -> Result<RuntimeArgument, RuntimeError> {
         if let Expr::Unary { operator, operand, span } = expr {
             if *operator == TokenKind::Ampersand || *operator == TokenKind::Mut {
@@ -445,6 +471,9 @@ impl Interpreter {
                 };
                 for scope in self.scopes.iter().rev() {
                     if let Some(binding) = scope.get(name) {
+                        if *operator == TokenKind::Mut && binding.read_only_reference {
+                            return Err(self.error(&format!("cannot upgrade shared reference '{name}' to a mutable reference"), *span));
+                        }
                         if *operator == TokenKind::Mut && !binding.mutable {
                             return Err(self.error(&format!("cannot mutably borrow immutable variable '{name}'"), *span));
                         }
@@ -510,6 +539,11 @@ impl Interpreter {
                 self.binary(lhs, operator, rhs, *span)
             }
             Expr::Call { callee, arguments, span } => {
+                if let Expr::Identifier { name, .. } = callee.as_ref() {
+                    if matches!(name.as_str(), "push" | "pop" | "remove") {
+                        if let Some(target) = arguments.first() { self.ensure_writable_place(target, *span)?; }
+                    }
+                }
                 let args = arguments.iter().map(|arg| self.eval_call_argument(arg)).collect::<Result<Vec<_>, _>>()?;
                 match callee.as_ref() {
                     Expr::Identifier { name, .. } => self.call(name, args, *span),
@@ -1225,7 +1259,7 @@ impl Interpreter {
                         .or_else(|| shared_references[index].clone())
                         .unwrap_or_else(|| Rc::new(RefCell::new(value)));
                     let mutable = is_mutable_reference || shared_references[index].is_none();
-                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable });
+                    self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference: shared_references[index].is_some() });
                 }
                 let result = self.execute_block(&function.body, false);
                 self.scopes.pop();
