@@ -196,6 +196,18 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
 }
 
 impl Analyzer {
+    fn close_scope(&mut self, span: Span) {
+        let roots = self.binding_ids.last().map(|bindings| {
+            bindings.iter().map(|(name, id)| format!("{name}#{id}")).collect::<Vec<_>>()
+        }).unwrap_or_default();
+        if let Err(error) = self.state.end_scope(&roots) {
+            self.error(error.to_string(), span);
+        }
+        self.scopes.pop();
+        self.mutable_scopes.pop();
+        self.binding_ids.pop();
+    }
+
     fn error(&mut self, message: impl Into<String>, span: Span) {
         self.errors.push(SourceOwnershipError { message: message.into(), span });
     }
@@ -540,7 +552,7 @@ impl Analyzer {
                 } else { self.transfer(value); }
             },
             Stmt::Raise { value, .. } => self.read_expression(value),
-            Stmt::Function { name, params, return_type, body, .. } => {
+            Stmt::Function { name, params, return_type, body, span } => {
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
@@ -569,20 +581,16 @@ impl Analyzer {
                 }
                 self.reference_returns.pop();
                 self.current_functions.pop();
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
             }
-            Stmt::If { condition, then_body, else_body, .. } => {
+            Stmt::If { condition, then_body, else_body, span } => {
                 self.read_expression(condition);
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
                 for child in then_body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
                 let left = self.state.clone();
                 self.state = before.clone();
                 if let Some(body) = else_body {
@@ -596,19 +604,17 @@ impl Analyzer {
                 }
                 self.state = OwnershipState::join(&left, &self.state);
             }
-            Stmt::While { condition, body, .. } => {
+            Stmt::While { condition, body, span } => {
                 self.read_expression(condition);
                 let before = self.state.clone();
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
                 for child in body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
                 self.state = OwnershipState::join(&before, &self.state);
             }
-            Stmt::For { name, iterable, body, .. } => {
+            Stmt::For { name, iterable, body, span } => {
                 self.read_expression(iterable);
                 let item_kind = match self.kind_of(iterable) {
                     ValueKind::List(element) => *element,
@@ -623,20 +629,16 @@ impl Analyzer {
                 self.binding_ids.push(HashMap::new());
                 self.bind(name, item_kind, false);
                 for child in body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
             }
-            Stmt::Try { body, catch_name, catch_body, .. } => {
+            Stmt::Try { body, catch_name, catch_body, span } => {
                 for child in body { self.statement(child); }
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
                 self.bind(catch_name, ValueKind::Copy, false);
                 for child in catch_body { self.statement(child); }
-                self.scopes.pop();
-                self.mutable_scopes.pop();
-                self.binding_ids.pop();
+                self.close_scope(*span);
             }
             Stmt::Import { .. } | Stmt::Return { value: None, .. } => {}
         }
