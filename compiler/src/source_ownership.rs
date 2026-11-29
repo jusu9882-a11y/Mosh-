@@ -291,7 +291,11 @@ impl Analyzer {
                         let pushed_kind = self.kind_of(value);
                         if let Some(scope) = self.scopes.iter_mut().rev().find(|scope| scope.contains_key(name)) {
                             if let Some(ValueKind::List(element)) = scope.get_mut(name) {
-                                **element = join_value_kinds((**element).clone(), pushed_kind);
+                                **element = if matches!(**element, ValueKind::Unknown) {
+                                    pushed_kind
+                                } else {
+                                    join_value_kinds((**element).clone(), pushed_kind)
+                                };
                             }
                         }
                     }
