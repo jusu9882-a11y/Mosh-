@@ -702,6 +702,30 @@ mod tests {
     }
 
     #[test]
+    fn reference_return_origin_must_be_an_input_parameter() {
+        assert!(check(
+            "function forward(value: &String) -> &String:\n    return value\n"
+        ).is_ok());
+
+        let local = check(
+            "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\n"
+        ).unwrap_err();
+        assert!(local.iter().any(|error| error.message.contains("local owner") && error.message.contains("does not outlive this function")));
+
+        let owned_parameter = check(
+            "function invalid(value: String) -> &String:\n    return value\n"
+        ).unwrap_err();
+        assert!(owned_parameter.iter().any(|error| error.message.contains("reference return must originate from a reference parameter")));
+    }
+
+    #[test]
+    fn forwarded_reference_keeps_its_original_parameter_provenance() {
+        assert!(check(
+            "function inspect(value: &String):\n    print(value)\nfunction forward(value: &String):\n    inspect(&value)\nlet message = \"stable\"\nforward(&message)\n"
+        ).is_ok());
+    }
+
+    #[test]
     fn references_cannot_escape_through_function_returns() {
         assert!(check(
             "function escape(value: String):\n    return &value\n"
