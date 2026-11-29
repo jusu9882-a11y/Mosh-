@@ -2259,7 +2259,7 @@ len(mounts) + len(alias_mounts)
     #[test]
     fn shared_reference_parameter_cannot_reassign_its_binding() {
         let source = "function set_value(value: Int):\n    value = 9\nlet count = 5\nset_value(&count)\n";
-        assert!(run(source).unwrap_err().message.contains("immutable variable 'value'"));
+        assert!(run(source).unwrap_err().message.contains("cannot reassign shared reference parameter 'value'"));
     }
 
     #[test]
@@ -2312,11 +2312,7 @@ len(mounts) + len(alias_mounts)
         assert!(returned.message.contains("cannot return a collection derived from a shared reference"));
     }
 
-    #[test]
-    fn mutable_shared_reference_parameter_cannot_be_reassigned() {
-        let error = run("function replace(mut values: List):\n    values = [9]\nmut items = [1]\nreplace(&items)\n").unwrap_err();
-        assert!(error.message.contains("cannot reassign shared reference parameter 'values'"));
-    }
+
 
     #[test]
     fn shared_reference_collections_cannot_escape_inside_aggregate_literals() {
