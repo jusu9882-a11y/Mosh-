@@ -268,13 +268,10 @@ impl Analyzer {
                         if mutating_collection_builtin && argument_index == 0 {
                             self.read_expression(argument);
                             if let Some(place) = self.place(argument) {
-                                if !self.is_mutable_place(&place) {
-                                    self.error(
-                                        format!("cannot mutate collection through immutable binding '{}'", place.root.split('#').next().unwrap_or(&place.root)),
-                                        expr_span(argument),
-                                    );
-                                    continue;
-                                }
+                                // Collection mutability is separate from binding rebinding:
+                                // Mosh permits mutating a collection held by an immutable binding.
+                                // Still model the operation as an exclusive access to catch
+                                // overlapping borrows and moved projections.
                                 match self.state.borrow(place.clone(), BorrowKind::Exclusive) {
                                     Ok(id) => active_borrows.push(id),
                                     Err(error) => self.error(
@@ -565,15 +562,8 @@ mod tests {
     }
 
     #[test]
-    fn collection_mutators_require_mutable_bindings() {
-        for source in [
-            "let items = [1]\npush(items, 2)\n",
-            "let items = [1]\npop(items)\n",
-            "let items = [1]\nremove(items, 0)\n",
-        ] {
-            let errors = check(source).expect_err("immutable collection mutation must be rejected");
-            assert!(errors.iter().any(|error| error.message.contains("cannot mutate collection through immutable binding")));
-        }
+    fn collection_mutators_take_temporary_exclusive_access() {
+        assert!(check("let items = [1]\npush(items, 2)\npop(items)\nremove(items, 0)\n").is_ok());
         assert!(check("mut items = [1]\npush(items, 2)\npop(items)\nremove(items, 0)\n").is_ok());
     }
 
