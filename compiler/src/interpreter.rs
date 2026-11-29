@@ -202,6 +202,7 @@ enum Flow {
 pub struct Interpreter {
     scopes: Vec<HashMap<String, Binding>>,
     functions: HashMap<String, Function>,
+    return_reference_scopes: Vec<bool>,
     output: bool,
     source_path: Option<PathBuf>,
     module_cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>,
@@ -275,6 +276,7 @@ impl Interpreter {
         Self {
             scopes: vec![HashMap::new()],
             functions: HashMap::new(),
+            return_reference_scopes: Vec::new(),
             output: false,
             source_path: None,
             module_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -292,7 +294,7 @@ impl Interpreter {
     }
 
     fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
@@ -361,9 +363,7 @@ impl Interpreter {
     }
 
     fn current_function_returns_reference(&self) -> bool {
-        // The function scope is the innermost scope; the declaration is
-        // available through the parameter bindings' reference flags.
-        self.scopes.last().is_some_and(|scope| scope.values().any(|binding| binding.read_only_reference))
+        self.return_reference_scopes.last().copied().unwrap_or(false)
     }
 
     fn execute_block(&mut self, statements: &[Stmt], scoped: bool) -> Result<Flow, RuntimeError> {
@@ -500,9 +500,6 @@ impl Interpreter {
                 }
             }
             Stmt::Return { value, span } => {
-                let returns_reference = self.scopes.iter().rev().find_map(|scope| {
-                    scope.values().next().map(|_| ())
-                }).is_some() && false;
                 let result = match value {
                     Some(expr) => {
                         let derived_from_shared = self.expression_contains_shared_collection_source(expr);
@@ -538,7 +535,6 @@ impl Interpreter {
                     }
                     None => Value::Nil,
                 };
-                let _ = returns_reference;
                 Ok(Flow::Return(result))
             },
             Stmt::For { name, iterable, body, span } => {
@@ -1460,7 +1456,16 @@ impl Interpreter {
                 }
                 self.scopes.push(HashMap::new());
                 for (index, (param, value)) in function.params.iter().zip(args.into_iter()).enumerate() {
-                    if !runtime_type_matches(&value, &param.ty.name) {
+                    let expected = param.ty.name.as_str();
+                    let valid = if let Some(inner) = expected.strip_prefix("&mut ") {
+                        mutable_references[index].is_some() && runtime_type_matches(&value, inner)
+                    } else if let Some(inner) = expected.strip_prefix('&') {
+                        (mutable_references[index].is_some() || shared_references[index].is_some())
+                            && runtime_type_matches(&value, inner)
+                    } else {
+                        runtime_type_matches(&value, expected)
+                    };
+                    if !valid {
                         self.scopes.pop();
                         return Err(self.error(&format!("function '{name}' parameter '{}' expects {}, found {}", param.name, param.ty.name, runtime_type_name(&value)), param.span));
                     }
@@ -1471,7 +1476,9 @@ impl Interpreter {
                     let mutable = is_mutable_reference || shared_references[index].is_none();
                     self.scopes.last_mut().unwrap().insert(param.name.clone(), Binding { value: cell, mutable, read_only_reference: shared_references[index].is_some() });
                 }
+                self.return_reference_scopes.push(function.return_type.as_ref().is_some_and(|ty| ty.name.starts_with('&')));
                 let result = self.execute_block(&function.body, false);
+                self.return_reference_scopes.pop();
                 self.scopes.pop();
                 let value = match result? { Flow::Continue => Value::Nil, Flow::Return(value) => value };
                 if let Some(expected) = &function.return_type {
