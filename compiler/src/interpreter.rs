@@ -1739,7 +1739,7 @@ mod tests {
 
     #[test]
     fn decodes_string_escapes_and_concatenates() {
-        assert_eq!(run("let name = \"Mo\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
+        assert_eq!(run("let name = \"Mo\\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
     }
 
     #[test]
@@ -2132,7 +2132,7 @@ len(mounts) + len(alias_mounts)
 
     #[test]
     fn shared_reference_parameter_cannot_reassign_its_binding() {
-        let source = "function replace(value: Int):\n    value = 9\nlet count = 5\nreplace(&count)\n";
+        let source = "function set_value(value: Int):\n    value = 9\nlet count = 5\nset_value(&count)\n";
         assert!(run(source).unwrap_err().message.contains("immutable variable 'value'"));
     }
 
