@@ -889,6 +889,17 @@ mod tests {
     }
 
     #[test]
+    fn named_reference_return_origin_selects_the_matching_lifetime_parameter() {
+        assert!(check(
+            "function select(first: &'a String, second: &'b String) -> &'a String:\n    return first\n"
+        ).is_ok());
+        let errors = check(
+            "function invalid(first: &'a String, second: &'b String) -> &'a String:\n    return second\n"
+        ).unwrap_err();
+        assert!(!errors.is_empty());
+    }
+
+    #[test]
     fn reference_return_origin_is_joined_across_control_flow_paths() {
         assert!(check(
             "function choose(flag: Bool, first: &String, second: &String) -> &String:\n    if flag:\n        return first\n    else:\n        return first\nfunction consume(value: &String):\n    print(value)\nlet message = \"stable\"\nconsume(choose(true, &message, &message))\n"
