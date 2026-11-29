@@ -451,9 +451,9 @@ mod tests {
 
     #[test]
     fn loop_bindings_preserve_element_ownership_kinds() {
-        let errors = check("let matrix: List<List<String>> = [[\\"owned\\"]]\\nfor row in matrix:\\n    let extracted = row\\n    print(row)\\n").unwrap_err();
+        let errors = check("let matrix: List<List<String>> = [[\"owned\"]]\nfor row in matrix:\n    let extracted = row\n    print(row)\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'row'")));
-        assert!(check("for number in [1, 2]:\\n    let copy = number\\n    print(number)\\n").is_ok());
+        assert!(check("for number in [1, 2]:\n    let copy = number\n    print(number)\n").is_ok());
     }
 
     #[test]
