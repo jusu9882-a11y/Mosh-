@@ -489,9 +489,15 @@ impl Interpreter {
             Stmt::For { name, iterable, body, span } => {
                 let derived_from_shared = self.expression_contains_shared_collection_source(iterable);
                 let values = match self.eval(iterable)? {
-                    Value::List(values) => values.borrow().clone(),
+                    Value::List(values) => {
+                        let mut seen = HashMap::new();
+                        values.borrow().iter().map(|value| deep_clone_value(value, &mut seen)).collect()
+                    }
                     Value::String(value) => value.chars().map(|ch| Value::String(ch.to_string())).collect(),
-                    Value::Tuple(values) => values.clone(),
+                    Value::Tuple(values) => {
+                        let mut seen = HashMap::new();
+                        values.iter().map(|value| deep_clone_value(value, &mut seen)).collect()
+                    }
                     Value::Dict(entries) => { let mut keys: Vec<_> = entries.borrow().keys().cloned().collect(); keys.sort(); keys.into_iter().map(Value::String).collect() }
                     _ => return Err(self.error("for-loop requires a list, dictionary, or string", *span)),
                 };
