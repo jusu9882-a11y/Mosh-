@@ -202,6 +202,16 @@ fn type_compatible(actual: &Type, expected: &Type) -> bool {
 
 /// Parse a complete type expression, splitting generic arguments only at
 /// their own nesting depth. This keeps List<Dict<String, List<Int>>> intact.
+fn type_contains_reference(ty: &Type) -> bool {
+    match ty {
+        Type::SharedRef(_) | Type::MutableRef(_) => true,
+        Type::ListOf(element) => type_contains_reference(element),
+        Type::DictOf(key, value) => type_contains_reference(key) || type_contains_reference(value),
+        Type::TupleOf(elements) => elements.iter().any(type_contains_reference),
+        _ => false,
+    }
+}
+
 fn parse_type_name(source: &str) -> Result<Type, String> {
     let source = source.trim();
     if let Some(inner) = source.strip_prefix("&mut ") {
@@ -297,7 +307,16 @@ impl Checker {
 
     fn resolve_type(&mut self, syntax: &TypeExpr) -> Option<Type> {
         match parse_type_name(&syntax.name) {
-            Ok(ty) => Some(ty),
+            Ok(ty) => {
+                let inner_has_reference = match &ty {
+                    Type::SharedRef(inner) | Type::MutableRef(inner) => type_contains_reference(inner),
+                    other => type_contains_reference(other),
+                };
+                if inner_has_reference {
+                    self.error("references cannot be nested inside aggregate types", syntax.span);
+                    None
+                } else { Some(ty) }
+            }
             Err(message) => {
                 self.error(message, syntax.span);
                 None
@@ -471,7 +490,12 @@ impl Checker {
                 value,
                 span,
             } => {
-                let annotation = ty.as_ref().and_then(|syntax| self.resolve_type(syntax));
+                let annotation = ty.as_ref().and_then(|syntax| self.resolve_type(syntax)).and_then(|resolved| {
+                    if matches!(resolved, Type::SharedRef(_) | Type::MutableRef(_)) {
+                        self.error("references may only be declared as function parameter types", ty.as_ref().expect("reference annotation exists").span);
+                        None
+                    } else { Some(resolved) }
+                });
                 let inferred = value.as_ref().map(|expr| self.expression(expr));
                 let final_type = match (annotation, inferred) {
                     (Some(expected), Some(actual)) => {
