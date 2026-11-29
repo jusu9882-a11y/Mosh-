@@ -461,14 +461,14 @@ mod tests {
 
     #[test]
     fn heterogeneous_list_elements_are_joined_conservatively() {
-        let errors = check("let values = [1, \"owned\"]\\nlet first = values[0]\\nprint(values[0])\\n").unwrap_err();
+        let errors = check("let values = [1, \"owned\"]\nlet first = values[0]\nprint(values[0])\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'values'")));
-        assert!(check("let values = [1, 2, 3]\\nlet first = values[0]\\nprint(values[0])\\n").is_ok());
+        assert!(check("let values = [1, 2, 3]\nlet first = values[0]\nprint(values[0])\n").is_ok());
     }
 
     #[test]
     fn heterogeneous_dictionary_values_are_joined_conservatively() {
-        let errors = check("let values = {\"number\": 1, \"text\": \"owned\"}\\nlet first = values[\"number\"]\\nprint(values[\"number\"])\\n").unwrap_err();
+        let errors = check("let values = {\"number\": 1, \"text\": \"owned\"}\nlet first = values[\"number\"]\nprint(values[\"number\"])\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'values'")));
     }
 
