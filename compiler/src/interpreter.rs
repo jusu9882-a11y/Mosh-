@@ -2075,6 +2075,29 @@ message
     }
 
     #[test]
+    fn collection_helpers_do_not_alias_nested_mutable_values() {
+        let values_source = "mut data = {\\"nested\\": [1]}\\nmut extracted = values(data)\\npush(extracted[0], 2)\\nlen(data[\\"nested\\"])\\n";
+        assert_eq!(run(values_source).unwrap(), Value::Integer(1));
+
+        let reverse_source = "mut data = [[1], [2]]\\nmut extracted = reverse(data)\\npush(extracted[0], 9)\\nlen(data[1])\\n";
+        assert_eq!(run(reverse_source).unwrap(), Value::Integer(1));
+    }
+
+    #[test]
+    fn deep_collection_clone_preserves_cycles_without_aliasing_original_storage() {
+        let original = Rc::new(RefCell::new(Vec::new()));
+        let value = Value::List(original.clone());
+        original.borrow_mut().push(value.clone());
+
+        let cloned = super::deep_clone_value(&value, &mut HashMap::new());
+        let Value::List(cloned_storage) = cloned else { panic!("expected cloned list"); };
+        let nested = cloned_storage.borrow();
+        let Value::List(nested_storage) = &nested[0] else { panic!("expected nested list"); };
+        assert!(Rc::ptr_eq(&cloned_storage, nested_storage));
+        assert!(!Rc::ptr_eq(&original, &cloned_storage));
+    }
+
+    #[test]
     fn camera_vision_statistics_respect_row_and_pixel_strides() {
         let mut interpreter = Interpreter::new();
         interpreter.set_camera_frame(Some(LumaFrame::new(2, 2, 0, 7, 4, 2, vec![10, 0, 20, 0, 30, 0, 40]).unwrap()));
