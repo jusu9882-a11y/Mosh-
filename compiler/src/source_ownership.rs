@@ -30,8 +30,8 @@ enum ValueKind {
 impl ValueKind {
     fn owns_data(&self) -> bool {
         match self {
-            Self::Copy => false,
-            Self::Owned | Self::Unknown | Self::UnknownOwned => true,
+            Self::Copy | Self::Unknown => false,
+            Self::Owned | Self::UnknownOwned => true,
             Self::List(_) | Self::Dict(_) | Self::Tuple(_) => true,
         }
     }
@@ -126,6 +126,8 @@ impl Analyzer {
     fn kind_of(&self, expr: &Expr) -> ValueKind {
         match expr {
             Expr::String { .. } => ValueKind::Owned,
+            Expr::Integer { .. } | Expr::Float { .. } | Expr::Boolean { .. } => ValueKind::Copy,
+            Expr::Member { .. } => ValueKind::UnknownOwned,
             Expr::List { elements, .. } => ValueKind::List(Box::new(
                 elements.first().map(|element| self.kind_of(element)).unwrap_or(ValueKind::Unknown)
             )),
@@ -158,11 +160,11 @@ impl Analyzer {
                             ValueKind::Owned => ValueKind::Owned,
                             _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
                         }).unwrap_or(ValueKind::List(Box::new(ValueKind::UnknownOwned))),
-                        _ => self.function_returns.get(name).cloned().unwrap_or(ValueKind::Unknown),
+                        _ => self.function_returns.get(name).cloned().unwrap_or(ValueKind::UnknownOwned),
                     }
-                } else { ValueKind::Unknown }
+                } else { ValueKind::UnknownOwned }
             }
-            _ => ValueKind::Copy,
+            _ => ValueKind::UnknownOwned,
         }
     }
 
