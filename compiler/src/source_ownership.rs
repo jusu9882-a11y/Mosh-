@@ -710,7 +710,7 @@ mod tests {
         let local = check(
             "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\n"
         ).unwrap_err();
-        assert!(local.iter().any(|error| error.message.contains("local owner") && error.message.contains("does not outlive this function")));
+        assert!(local.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
 
         let owned_parameter = check(
             "function invalid(value: String) -> &String:\n    return value\n"
