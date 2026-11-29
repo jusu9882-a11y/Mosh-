@@ -15,6 +15,33 @@ Mosh source files use the `.mosh` extension. The `@` character starts a comment.
 
 There is no LLVM backend, bytecode VM, native executable output, or compiler command in the current Mosh release direction. Existing lexer, parser, semantic-analysis, and type-checking code is used to support interpretation and diagnostics; it must not be described as native compilation.
 
+## Reference parameter contracts
+
+The static type checker supports call-scoped reference parameters:
+
+- `value: &T` accepts `&place` and `&mut place` (a mutable reference may be reborrowed as shared).
+- `value: &mut T` accepts only `&mut place`.
+- A reference parameter must be called with an explicit borrow; passing an ordinary value is a type error.
+- Multiple shared borrows may coexist. The ownership checker rejects overlapping exclusive/shared or exclusive/exclusive borrows.
+- Reference values cannot be declared as local variables or nested in collection/tuple types.
+
+Example:
+
+```mosh
+function inspect(value: &String):
+    print(value)
+
+function update(value: &mut String):
+    value = "updated"
+
+let message = "hello"
+inspect(&message)
+mut editable = "before"
+update(&mut editable)
+```
+
+**Lifetime policy:** Mosh does not currently infer or elide lifetimes for returned references. Reference return types are rejected until the compiler can track the origin owner and prove that it outlives the result. References are therefore limited to direct call arguments and function parameters; this conservative rule avoids silently accepting dangling references. This is not a claim that general lifetime checking or reference-return forwarding is complete.
+
 ## Current interpreter features
 
 - Run a `.mosh` file with `mosh run file.mosh`.
