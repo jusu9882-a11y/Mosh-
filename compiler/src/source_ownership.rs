@@ -259,8 +259,34 @@ impl Analyzer {
                 self.read_expression(callee);
                 let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name));
                 let mut active_borrows = Vec::new();
-                for argument in arguments {
-                    if builtin { self.read_expression(argument); continue; }
+                let mutating_collection_builtin = matches!(
+                    callee.as_ref(),
+                    Expr::Identifier { name, .. } if matches!(name.as_str(), "push" | "pop" | "remove")
+                );
+                for (argument_index, argument) in arguments.iter().enumerate() {
+                    if builtin {
+                        if mutating_collection_builtin && argument_index == 0 {
+                            self.read_expression(argument);
+                            if let Some(place) = self.place(argument) {
+                                // Collection mutability is separate from binding rebinding:
+                                // Mosh permits mutating a collection held by an immutable binding.
+                                // Still model the operation as an exclusive access to catch
+                                // overlapping borrows and moved projections.
+                                match self.state.borrow(place.clone(), BorrowKind::Exclusive) {
+                                    Ok(id) => active_borrows.push(id),
+                                    Err(error) => self.error(
+                                        error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)),
+                                        expr_span(argument),
+                                    ),
+                                }
+                            } else {
+                                self.error("mutating collection built-in requires a mutable named place", expr_span(argument));
+                            }
+                        } else {
+                            self.read_expression(argument);
+                        }
+                        continue;
+                    }
                     if let Expr::Unary { operator, operand, .. } = argument {
                         if *operator == crate::lexer::TokenKind::Ampersand || *operator == crate::lexer::TokenKind::Mut {
                             if let Some(place) = self.place(operand) {
@@ -533,6 +559,12 @@ mod tests {
     #[test]
     fn mutable_reference_parameter_can_be_reborrowed_exclusively() {
         assert!(check("function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\n").is_ok());
+    }
+
+    #[test]
+    fn collection_mutators_take_temporary_exclusive_access() {
+        assert!(check("let items = [1]\npush(items, 2)\npop(items)\nremove(items, 0)\n").is_ok());
+        assert!(check("mut items = [1]\npush(items, 2)\npop(items)\nremove(items, 0)\n").is_ok());
     }
 
 }
