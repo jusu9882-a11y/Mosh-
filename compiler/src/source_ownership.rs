@@ -183,7 +183,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
             let mut returned = Vec::new();
             collect_return_expressions(body, &mut returned);
             let origins = returned.iter().map(|expr|
-                parameter_origin_index(expr, params, &analyzer.function_reference_returns)
+                parameter_origin_index(expr, params, crate::parser::reference_type_parts(&ty.name).and_then(|(lifetime, _, _)| lifetime), &analyzer.function_reference_returns)
             ).collect::<Vec<_>>();
             let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
             if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
