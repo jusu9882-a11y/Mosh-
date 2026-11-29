@@ -715,7 +715,7 @@ mod tests {
         let owned_parameter = check(
             "function invalid(value: String) -> &String:\n    return value\n"
         ).unwrap_err();
-        assert!(owned_parameter.iter().any(|error| error.message.contains("reference return must originate from a reference parameter")));
+        assert!(owned_parameter.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
     }
 
     #[test]
