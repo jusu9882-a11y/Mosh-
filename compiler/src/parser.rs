@@ -886,6 +886,20 @@ mod tests {
     }
 
     #[test]
+    fn parses_named_lifetimes_on_reference_parameters_and_returns() {
+        let program = parsed(
+            "function forward(value: &'a String, target: &'b mut String) -> &'a String:\n    return value\n"
+        ).unwrap();
+        let Stmt::Function { params, return_type: Some(return_type), .. } = &program.statements[0] else {
+            panic!("expected function declaration");
+        };
+        assert_eq!(params[0].ty.name, "&'a String");
+        assert_eq!(params[1].ty.name, "&'b mut String");
+        assert_eq!(return_type.name, "&'a String");
+        assert_eq!(super::reference_type_parts(&params[1].ty.name), Some((Some("b"), true, "String")));
+    }
+
+    #[test]
     fn parses_try_catch_and_raise_blocks() {
         let program = parsed("try:\n    raise \"failure\"\ncatch error:\n    print(error)\n").unwrap();
         assert!(matches!(&program.statements[0], Stmt::Try { catch_name, body, catch_body, .. }
