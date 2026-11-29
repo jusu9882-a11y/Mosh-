@@ -196,6 +196,42 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
     if analyzer.errors.is_empty() { Ok(()) } else { Err(analyzer.errors) }
 }
 
+fn collect_return_expressions<'a>(body: &'a [Stmt], output: &mut Vec<&'a Expr>) {
+    for statement in body {
+        match statement {
+            Stmt::Return { value: Some(value), .. } => output.push(value),
+            Stmt::If { then_body, else_body, .. } => {
+                collect_return_expressions(then_body, output);
+                if let Some(else_body) = else_body { collect_return_expressions(else_body, output); }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => collect_return_expressions(body, output),
+            Stmt::Try { body, catch_body, .. } => {
+                collect_return_expressions(body, output);
+                collect_return_expressions(catch_body, output);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parameter_origin_index(
+    expression: &Expr,
+    parameters: &[crate::parser::Parameter],
+    known_returns: &HashMap<String, usize>,
+) -> Option<usize> {
+    match expression {
+        Expr::Identifier { name, .. } => parameters.iter().position(|parameter|
+            parameter.name == *name && parameter.ty.name.starts_with('&')),
+        Expr::Unary { operand, .. } => parameter_origin_index(operand, parameters, known_returns),
+        Expr::Call { callee, arguments, .. } => {
+            let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
+            let index = *known_returns.get(name)?;
+            parameter_origin_index(arguments.get(index)?, parameters, known_returns)
+        }
+        _ => None,
+    }
+}
+
 impl Analyzer {
     fn close_scope(&mut self, span: Span) {
         let roots = self.binding_ids.last().map(|bindings| {
