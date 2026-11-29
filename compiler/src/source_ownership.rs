@@ -135,6 +135,7 @@ struct Analyzer {
     function_reference_returns: HashMap<String, usize>,
     function_parameter_mutability: HashMap<String, Vec<bool>>,
     ambiguous_reference_returns: HashSet<String>,
+    incomplete_reference_returns: HashSet<String>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
@@ -146,6 +147,9 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
         if let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement {
             analyzer.function_returns.insert(name.clone(), ValueKind::from_type_name(&ty.name));
             if ty.name.starts_with('&') {
+                if !block_always_returns(body) {
+                    analyzer.incomplete_reference_returns.insert(name.clone());
+                }
                 let mut returned = Vec::new();
                 collect_return_expressions(body, &mut returned);
                 let origins = returned.iter().map(|expr|
@@ -212,6 +216,21 @@ fn collect_return_expressions<'a>(body: &'a [Stmt], output: &mut Vec<&'a Expr>) 
             _ => {}
         }
     }
+}
+
+fn block_always_returns(body: &[Stmt]) -> bool {
+    for statement in body {
+        let definitely_returns = match statement {
+            Stmt::Return { .. } => true,
+            Stmt::If { then_body, else_body: Some(else_body), .. } =>
+                block_always_returns(then_body) && block_always_returns(else_body),
+            Stmt::Try { body, catch_body, .. } =>
+                block_always_returns(body) && block_always_returns(catch_body),
+            _ => false,
+        };
+        if definitely_returns { return true; }
+    }
+    false
 }
 
 fn parameter_origin_index(
@@ -590,6 +609,9 @@ impl Analyzer {
             },
             Stmt::Raise { value, .. } => self.read_expression(value),
             Stmt::Function { name, params, return_type, body, span } => {
+                if self.incomplete_reference_returns.contains(name) {
+                    self.error("reference-returning function does not return a reference on every normal control-flow path", *span);
+                }
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
@@ -847,6 +869,14 @@ mod tests {
             "function invalid(value: String) -> &String:\n    return value\n"
         ).unwrap_err();
         assert!(owned_parameter.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
+    }
+
+    #[test]
+    fn reference_return_requires_every_normal_path_to_return() {
+        let errors = check(
+            "function maybe(flag: Bool, value: &String) -> &String:\n    if flag:\n        return value\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("does not return a reference on every normal control-flow path")));
     }
 
     #[test]
