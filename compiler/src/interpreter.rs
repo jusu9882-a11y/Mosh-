@@ -338,7 +338,7 @@ impl Interpreter {
             Stmt::Let { name, mutable, value, span, .. } => {
                 let value = match value {
                     Some(expr) => {
-                        let derived_from_shared = self.read_only_root(expr).is_some();
+                        let derived_from_shared = self.expression_contains_shared_collection_source(expr);
                         let value = self.eval(expr)?;
                         if derived_from_shared && Self::contains_mutable_collection(&value) {
                             return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
@@ -355,7 +355,7 @@ impl Interpreter {
                 Ok(Flow::Continue)
             }
             Stmt::Assign { target, value, span } => {
-                let derived_from_shared = self.read_only_root(value).is_some();
+                let derived_from_shared = self.expression_contains_shared_collection_source(value);
                 let next = self.eval(value)?;
                 if derived_from_shared && Self::contains_mutable_collection(&next) {
                     return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
@@ -440,7 +440,7 @@ impl Interpreter {
             Stmt::Return { value, span } => {
                 let result = match value {
                     Some(expr) => {
-                        let derived_from_shared = self.read_only_root(expr).is_some();
+                        let derived_from_shared = self.expression_contains_shared_collection_source(expr);
                         let result = self.eval(expr)?;
                         if derived_from_shared && Self::contains_mutable_collection(&result) {
                             return Err(self.error("cannot return a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
@@ -509,6 +509,25 @@ impl Interpreter {
         match value {
             Value::List(_) | Value::Dict(_) => true,
             Value::Tuple(values) => values.iter().any(Self::contains_mutable_collection),
+            _ => false,
+        }
+    }
+
+    fn expression_contains_shared_collection_source(&self, expr: &Expr) -> bool {
+        if self.read_only_root(expr).is_some() { return true; }
+        match expr {
+            Expr::List { elements, .. } | Expr::Tuple { elements, .. } =>
+                elements.iter().any(|item| self.expression_contains_shared_collection_source(item)),
+            Expr::Dict { entries, .. } => entries.iter().any(|(key, value)|
+                self.expression_contains_shared_collection_source(key) || self.expression_contains_shared_collection_source(value)),
+            Expr::Unary { operand, .. } | Expr::Member { object: operand, .. } =>
+                self.expression_contains_shared_collection_source(operand),
+            Expr::Binary { left, right, .. } =>
+                self.expression_contains_shared_collection_source(left) || self.expression_contains_shared_collection_source(right),
+            Expr::Call { arguments, .. } =>
+                arguments.iter().any(|argument| self.expression_contains_shared_collection_source(argument)),
+            Expr::Index { object, index, .. } =>
+                self.expression_contains_shared_collection_source(object) || self.expression_contains_shared_collection_source(index),
             _ => false,
         }
     }
@@ -2297,6 +2316,16 @@ len(mounts) + len(alias_mounts)
     fn mutable_shared_reference_parameter_cannot_be_reassigned() {
         let error = run("function replace(mut values: List):\n    values = [9]\nmut items = [1]\nreplace(&items)\n").unwrap_err();
         assert!(error.message.contains("cannot reassign shared reference parameter 'values'"));
+    }
+
+    #[test]
+    fn shared_reference_collections_cannot_escape_inside_aggregate_literals() {
+        let list = run("function inspect(values: List):\n    let alias = [values]\n    push(alias, 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(list.message.contains("cannot store a collection derived from a shared reference"));
+        let tuple = run("function inspect(values: List):\n    let alias = (values,)\n    push(alias[0], 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(tuple.message.contains("cannot store a collection derived from a shared reference"));
+        let dict = run("function inspect(values: List):\n    let alias = {\"nested\": values}\n    push(alias[\"nested\"], 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
+        assert!(dict.message.contains("cannot store a collection derived from a shared reference"));
     }
 
 }
