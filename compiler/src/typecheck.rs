@@ -519,7 +519,7 @@ impl Checker {
                     (None, Some(actual)) => actual,
                     (None, None) => Type::Unknown,
                 };
-                if matches!(final_type, Type::SharedRef(_) | Type::MutableRef(_)) {
+                if type_contains_reference(&final_type) {
                     self.error("references cannot be stored in local variables; pass the returned reference directly to a call", *span);
                 }
                 self.define(
