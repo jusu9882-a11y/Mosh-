@@ -158,7 +158,7 @@ impl Analyzer {
             Expr::Identifier { name, .. } => self.scopes.iter().rev().find_map(|scope| scope.get(name).cloned()).unwrap_or(ValueKind::Unknown),
             Expr::Unary { operand, .. } => self.kind_of(operand),
             Expr::Index { object, index, .. } => self.kind_of(object).indexed(index),
-            Expr::Call { callee, arguments, .. } => {
+            Expr::Call { callee, arguments, span } => {
                 if let Expr::Identifier { name, .. } = callee.as_ref() {
                     match name.as_str() {
                         "pop" => arguments.first().map(|arg| self.kind_of(arg).indexed(&Expr::Integer { value: "0".into(), span: expr_span(arg) })).unwrap_or(ValueKind::Unknown),
