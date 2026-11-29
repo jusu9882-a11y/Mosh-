@@ -571,14 +571,14 @@ mod tests {
     #[test]
     fn shared_borrows_remain_active_while_later_arguments_are_evaluated() {
         assert!(check(
-            "function consume(value: String):\n    print(value)\nfunction combine(first: String, second: String):\n    print(first)\n    print(second)\nlet value = \\"shared\\"\ncombine(&value, consume(&value))\n"
+            "function consume(value: String):\n    print(value)\nfunction combine(first: String, second: String):\n    print(first)\n    print(second)\nlet value = \"shared\"\ncombine(&value, consume(&value))\n"
         ).is_ok());
     }
 
     #[test]
     fn exclusive_and_shared_borrows_conflict_within_one_call() {
         let errors = check(
-            "function combine(first: String, second: String):\n    print(first)\n    print(second)\nmut value = \\"shared\\"\ncombine(&mut value, &value)\n"
+            "function combine(first: String, second: String):\n    print(first)\n    print(second)\nmut value = \"shared\"\ncombine(&mut value, &value)\n"
         ).unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("conflicting") || error.message.contains("borrow")));
     }
@@ -586,15 +586,15 @@ mod tests {
     #[test]
     fn sequential_mutable_borrows_end_at_each_call_boundary() {
         assert!(check(
-            "function update(value: String):\n    print(value)\nmut value = \\"owned\\"\nupdate(&mut value)\nupdate(&mut value)\nlet moved = value\n"
+            "function update(value: String):\n    print(value)\nmut value = \"owned\"\nupdate(&mut value)\nupdate(&mut value)\nlet moved = value\n"
         ).is_ok());
     }
 
     #[test]
     fn references_cannot_be_stored_or_captured_in_aggregates() {
-        assert!(check("let value = \\"owned\\"\nlet alias = &value\n").is_err());
-        assert!(check("let value = \\"owned\\"\nlet aliases = [&value]\n").is_err());
-        assert!(check("let value = \\"owned\\"\nlet aliases = (&value,)\n").is_err());
+        assert!(check("let value = \"owned\"\nlet alias = &value\n").is_err());
+        assert!(check("let value = \"owned\"\nlet aliases = [&value]\n").is_err());
+        assert!(check("let value = \"owned\"\nlet aliases = (&value,)\n").is_err());
     }
 
     #[test]
