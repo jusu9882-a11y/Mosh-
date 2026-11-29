@@ -157,6 +157,20 @@ impl OwnershipState {
             .ok_or(OwnershipError::UnknownBorrow(id))
     }
 
+    /// End a complete call/block borrow scope atomically.
+    ///
+    /// All handles are validated before any borrow is removed. This prevents
+    /// a bookkeeping error from silently leaving only part of a scope active.
+    pub fn release_scope(&mut self, ids: &[BorrowId]) -> Result<(), OwnershipError> {
+        if let Some(id) = ids.iter().find(|id| !self.borrows.contains_key(id)) {
+            return Err(OwnershipError::UnknownBorrow(*id));
+        }
+        for id in ids {
+            self.borrows.remove(id);
+        }
+        Ok(())
+    }
+
     /// Reinitialize a place, clearing its moved state and any moved children.
     /// A moved ancestor remains moved; callers must prove that the whole
     /// aggregate has been reconstructed before clearing that ancestor.
@@ -268,6 +282,31 @@ mod tests {
             Err(OwnershipError::MoveWhileBorrowed(_))
         ));
         state.release(borrow).unwrap();
+    }
+
+    #[test]
+    fn releasing_a_scope_removes_all_its_borrows() {
+        let mut state = OwnershipState::new();
+        let first = state.borrow(Place::new("first"), BorrowKind::Shared).unwrap();
+        let second = state.borrow(Place::new("second"), BorrowKind::Exclusive).unwrap();
+        assert_eq!(state.active_borrow_count(), 2);
+        state.release_scope(&[first, second]).unwrap();
+        assert_eq!(state.active_borrow_count(), 0);
+        assert!(state.read(&Place::new("second")).is_ok());
+    }
+
+    #[test]
+    fn releasing_a_scope_with_an_unknown_handle_is_atomic() {
+        let mut state = OwnershipState::new();
+        let active = state.borrow(Place::new("value"), BorrowKind::Shared).unwrap();
+        let unknown = BorrowId(u64::MAX);
+        assert!(matches!(
+            state.release_scope(&[active, unknown]),
+            Err(OwnershipError::UnknownBorrow(id)) if id == unknown
+        ));
+        assert_eq!(state.active_borrow_count(), 1);
+        assert!(state.read(&Place::new("value")).is_ok());
+        state.release(active).unwrap();
     }
 
     #[test]
