@@ -564,4 +564,17 @@ mod tests {
         assert!(check("function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\n").is_ok());
     }
 
+    #[test]
+    fn collection_mutators_require_mutable_bindings() {
+        for source in [
+            "let items = [1]\npush(items, 2)\n",
+            "let items = [1]\npop(items)\n",
+            "let items = [1]\nremove(items, 0)\n",
+        ] {
+            let errors = check(source).expect_err("immutable collection mutation must be rejected");
+            assert!(errors.iter().any(|error| error.message.contains("cannot mutate collection through immutable binding")));
+        }
+        assert!(check("mut items = [1]\npush(items, 2)\npop(items)\nremove(items, 0)\n").is_ok());
+    }
+
 }
