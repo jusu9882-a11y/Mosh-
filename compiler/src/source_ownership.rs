@@ -156,6 +156,26 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
             }
         }
     }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for statement in &program.statements {
+            let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement else { continue; };
+            if !ty.name.starts_with('&') || analyzer.function_reference_returns.contains_key(name) { continue; }
+            for child in body {
+                let Stmt::Return { value: Some(Expr::Call { callee, arguments, .. }), .. } = child else { continue; };
+                let Expr::Identifier { name: callee_name, .. } = callee.as_ref() else { continue; };
+                let Some(callee_index) = analyzer.function_reference_returns.get(callee_name).copied() else { continue; };
+                let Some(Expr::Identifier { name: forwarded_name, .. }) = arguments.get(callee_index) else { continue; };
+                if let Some(parameter_index) = params.iter().position(|parameter| parameter.name == *forwarded_name && parameter.ty.name.starts_with('&')) {
+                    analyzer.function_reference_returns.insert(name.clone(), parameter_index);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
     for statement in &program.statements {
         analyzer.statement(statement);
     }
@@ -735,6 +755,17 @@ mod tests {
             "function invalid(value: String) -> &String:\n    return value\n"
         ).unwrap_err();
         assert!(owned_parameter.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
+    }
+
+    #[test]
+    fn returned_reference_origin_survives_multiple_forwarding_functions() {
+        assert!(check(
+            "function first(value: &String) -> &String:\n    return value\nfunction second(value: &String) -> &String:\n    return first(value)\nfunction third(value: &String) -> &String:\n    return second(value)\n"
+        ).is_ok());
+        let errors = check(
+            "function first(value: &String) -> &String:\n    return value\nfunction invalid(value: &String) -> &String:\n    let local = \"owned\"\n    return first(&local)\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
     }
 
     #[test]
