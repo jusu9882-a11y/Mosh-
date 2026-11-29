@@ -70,6 +70,26 @@ impl ValueKind {
     }
 }
 
+/// Join possible element types without assuming that a heterogeneous collection is Copy.
+/// A projection from a collection may select any element, so mixed or unresolved
+/// element kinds must conservatively behave as owned.
+fn join_value_kinds(left: ValueKind, right: ValueKind) -> ValueKind {
+    use ValueKind::*;
+    match (left, right) {
+        (Copy, Copy) => Copy,
+        (Owned, Owned) => Owned,
+        (Unknown, Unknown) => UnknownOwned,
+        (UnknownOwned, _) | (_, UnknownOwned) => UnknownOwned,
+        (List(a), List(b)) => List(Box::new(join_value_kinds(*a, *b))),
+        (Dict(a), Dict(b)) => Dict(Box::new(join_value_kinds(*a, *b))),
+        (Tuple(a), Tuple(b)) if a.len() == b.len() => Tuple(
+            a.into_iter().zip(b).map(|(left, right)| join_value_kinds(left, right)).collect()
+        ),
+        (a, b) if a == b => a,
+        _ => UnknownOwned,
+    }
+}
+
 fn generic_arguments<'a>(name: &'a str, outer: &str) -> Option<Vec<String>> {
     let rest = name.strip_prefix(outer)?.strip_prefix('<')?;
     let inner = rest.strip_suffix('>')?;
@@ -129,10 +149,10 @@ impl Analyzer {
             Expr::Integer { .. } | Expr::Float { .. } | Expr::Boolean { .. } => ValueKind::Copy,
             Expr::Member { .. } => ValueKind::UnknownOwned,
             Expr::List { elements, .. } => ValueKind::List(Box::new(
-                elements.first().map(|element| self.kind_of(element)).unwrap_or(ValueKind::Unknown)
+                elements.iter().map(|element| self.kind_of(element)).reduce(join_value_kinds).unwrap_or(ValueKind::Unknown)
             )),
             Expr::Dict { entries, .. } => ValueKind::Dict(Box::new(
-                entries.first().map(|(_, value)| self.kind_of(value)).unwrap_or(ValueKind::Unknown)
+                entries.iter().map(|(_, value)| self.kind_of(value)).reduce(join_value_kinds).unwrap_or(ValueKind::Unknown)
             )),
             Expr::Tuple { elements, .. } => ValueKind::Tuple(elements.iter().map(|element| self.kind_of(element)).collect()),
             Expr::Identifier { name, .. } => self.scopes.iter().rev().find_map(|scope| scope.get(name).cloned()).unwrap_or(ValueKind::Unknown),
@@ -437,6 +457,19 @@ mod tests {
     fn moving_nested_dictionary_value_tracks_its_projection() {
         let errors = check("mut records: Dict<String, List<String>> = {\"items\": [\"owned\"]}\nlet items = records[\"items\"]\nprint(records[\"items\"])\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'records'")));
+    }
+
+    #[test]
+    fn heterogeneous_list_elements_are_joined_conservatively() {
+        let errors = check("let values = [1, \"owned\"]\\nlet first = values[0]\\nprint(values[0])\\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'values'")));
+        assert!(check("let values = [1, 2, 3]\\nlet first = values[0]\\nprint(values[0])\\n").is_ok());
+    }
+
+    #[test]
+    fn heterogeneous_dictionary_values_are_joined_conservatively() {
+        let errors = check("let values = {\"number\": 1, \"text\": \"owned\"}\\nlet first = values[\"number\"]\\nprint(values[\"number\"])\\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'values'")));
     }
 
     #[test]
