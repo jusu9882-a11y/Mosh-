@@ -816,11 +816,11 @@ mod tests {
     #[test]
     fn reference_return_origin_is_joined_across_control_flow_paths() {
         assert!(check(
-            "function choose(flag: Bool, first: &String, second: &String) -> &String:\\n    if flag:\\n        return first\\n    else:\\n        return first\\nfunction consume(value: &String):\\n    print(value)\\nlet message = \\"stable\\"\\nconsume(choose(true, &message, &message))\\n"
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\n    if flag:\n        return first\n    else:\n        return first\nfunction consume(value: &String):\n    print(value)\nlet message = \"stable\"\nconsume(choose(true, &message, &message))\n"
         ).is_ok());
 
         let errors = check(
-            "function choose(flag: Bool, first: &String, second: &String) -> &String:\\n    if flag:\\n        return first\\n    else:\\n        return second\\n"
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\n    if flag:\n        return first\n    else:\n        return second\n"
         ).unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("multiple possible input origins")));
     }
