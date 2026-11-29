@@ -1570,4 +1570,9 @@ function main():
         assert!(checked("function inspect(a: String, b: String):\n    print(a)\n    print(b)\nlet message = \"hello\"\ninspect(&message, &message)\nprint(message)\n").is_ok());
     }
 
+    #[test]
+    fn function_parameters_can_be_rebound_locally_or_through_mutable_borrows() {
+        assert!(checked("function increment(value: Int):\\n    value = value + 1\\nmut count = 4\\nincrement(&mut count)\\n").is_ok());
+    }
+
 }
