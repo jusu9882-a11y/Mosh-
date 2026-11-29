@@ -135,7 +135,16 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
             let result = return_type
                 .as_ref()
                 .map(|ty| checker.resolve_type(ty))
-                .unwrap_or(Some(Type::Unit));
+                .unwrap_or(Some(Type::Unit))
+                .and_then(|ty| {
+                    if matches!(ty, Type::SharedRef(_) | Type::MutableRef(_)) {
+                        checker.error(
+                            "reference return types are not supported until explicit lifetime contracts are implemented",
+                            return_type.as_ref().expect("reference return type exists").span,
+                        );
+                        None
+                    } else { Some(ty) }
+                });
             if parameters.len() == params.len() {
                 if let Some(result) = result {
                     if checker.functions.contains_key(name) {
@@ -430,9 +439,14 @@ impl Checker {
                                 );
                             }
                         }
+                        let (value_type, mutable) = match ty {
+                            Type::SharedRef(inner) => (*inner, false),
+                            Type::MutableRef(inner) => (*inner, true),
+                            other => (other, true),
+                        };
                         self.define(
                             &parameter.name,
-                            Variable { ty, mutable: true },
+                            Variable { ty: value_type, mutable },
                             parameter.span,
                         );
                     }
@@ -719,7 +733,8 @@ impl Checker {
                     {
                         Type::Bool
                     }
-                    TokenKind::Ampersand | TokenKind::Mut => operand_type.clone(),
+                    TokenKind::Ampersand => Type::SharedRef(Box::new(operand_type)),
+                    TokenKind::Mut => Type::MutableRef(Box::new(operand_type)),
                     TokenKind::Minus => {
                         self.error(
                             format!("unary '-' requires a numeric operand, found {operand_type}"),
