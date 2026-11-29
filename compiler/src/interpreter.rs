@@ -1056,7 +1056,7 @@ impl Interpreter {
                 RuntimeArgument::MutableReference(cell) => { args.push(cell.borrow().clone()); mutable_references.push(Some(cell)); shared_references.push(None); }
             }
         }
-        if crate::builtins::is_builtin(name) && (mutable_references.iter().any(Option::is_some) || shared_references.iter().any(Option::is_some)) {
+        if crate::builtins::is_builtin(name) && name != "print" && (mutable_references.iter().any(Option::is_some) || shared_references.iter().any(Option::is_some)) {
             return Err(self.error("built-in functions do not accept explicit reference arguments", span));
         }
         for index in 0..mutable_references.len() {
