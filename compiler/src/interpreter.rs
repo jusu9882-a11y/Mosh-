@@ -119,6 +119,24 @@ struct Binding {
     read_only_reference: bool,
 }
 
+fn runtime_expr_span(expr: &Expr) -> Span {
+    match expr {
+        Expr::Identifier { span, .. }
+        | Expr::Integer { span, .. }
+        | Expr::Float { span, .. }
+        | Expr::String { span, .. }
+        | Expr::Boolean { span, .. }
+        | Expr::List { span, .. }
+        | Expr::Dict { span, .. }
+        | Expr::Tuple { span, .. }
+        | Expr::Unary { span, .. }
+        | Expr::Binary { span, .. }
+        | Expr::Call { span, .. }
+        | Expr::Member { span, .. }
+        | Expr::Index { span, .. } => *span,
+    }
+}
+
 enum RuntimeArgument {
     Value(Value),
     SharedReference(Rc<RefCell<Value>>),
@@ -508,7 +526,7 @@ impl Interpreter {
         }
         let value = self.eval(expr)?;
         if self.read_only_root(expr).is_some() && matches!(value, Value::List(_) | Value::Dict(_)) {
-            return Err(self.error("cannot pass a nested collection derived from a shared reference; this could let the collection escape its read-only borrow", expr_span(expr)));
+            return Err(self.error("cannot pass a nested collection derived from a shared reference; this could let the collection escape its read-only borrow", runtime_expr_span(expr)));
         }
         Ok(RuntimeArgument::Value(value))
     }
