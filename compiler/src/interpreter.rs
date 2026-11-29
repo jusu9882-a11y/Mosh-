@@ -534,7 +534,7 @@ impl Interpreter {
                             }
                         }
                         let result = self.eval(expr)?;
-                        if Self::contains_reference_value(&result) {
+                        if Self::contains_reference_value(&result) && !matches!(result, Value::Reference(_, _)) {
                             return Err(self.error("references cannot escape inside aggregates", *span));
                         }
                         if derived_from_shared && Self::contains_mutable_collection(&result) {
