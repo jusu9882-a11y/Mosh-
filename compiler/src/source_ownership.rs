@@ -804,6 +804,18 @@ mod tests {
     }
 
     #[test]
+    fn returned_reference_borrow_remains_active_for_the_outer_call() {
+        let errors = check(
+            "function shared(value: &String) -> &String:\n    return value\nfunction conflict(first: &mut String, second: &String):\n    print(second)\nmut message = \"alive\"\nconflict(&mut message, shared(&message))\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("conflicting borrow")));
+
+        assert!(check(
+            "function shared(value: &String) -> &String:\n    return value\nfunction consume(value: &String):\n    print(value)\nlet message = \"alive\"\nconsume(shared(&message))\n"
+        ).is_ok());
+    }
+
+    #[test]
     fn returned_reference_origin_survives_multiple_forwarding_functions() {
         assert!(check(
             "function first(value: &String) -> &String:\n    return value\nfunction second(value: &String) -> &String:\n    return first(value)\nfunction third(value: &String) -> &String:\n    return second(value)\n"
