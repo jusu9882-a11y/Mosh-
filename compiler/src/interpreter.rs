@@ -463,7 +463,7 @@ impl Interpreter {
         Ok(())
     }
 
-    fn read_only_root(&self, expr: &Expr) -> Option<&str> {
+    fn read_only_root<'a>(&self, expr: &'a Expr) -> Option<&'a str> {
         match expr {
             Expr::Identifier { name, .. } => self.scopes.iter().rev()
                 .find_map(|scope| scope.get(name).filter(|binding| binding.read_only_reference).map(|_| name.as_str())),
