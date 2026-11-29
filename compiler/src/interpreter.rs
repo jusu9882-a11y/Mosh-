@@ -452,6 +452,7 @@ impl Interpreter {
                 Ok(Flow::Return(result))
             },
             Stmt::For { name, iterable, body, span } => {
+                let derived_from_shared = self.expression_contains_shared_collection_source(iterable);
                 let values = match self.eval(iterable)? {
                     Value::List(values) => values.borrow().clone(),
                     Value::String(value) => value.chars().map(|ch| Value::String(ch.to_string())).collect(),
@@ -459,6 +460,9 @@ impl Interpreter {
                     Value::Dict(entries) => { let mut keys: Vec<_> = entries.borrow().keys().cloned().collect(); keys.sort(); keys.into_iter().map(Value::String).collect() }
                     _ => return Err(self.error("for-loop requires a list, dictionary, or string", *span)),
                 };
+                if derived_from_shared && values.iter().any(Self::contains_mutable_collection) {
+                    return Err(self.error("cannot iterate mutable nested collections through a shared reference; extracting an element would let mutable data escape its read-only borrow", *span));
+                }
                 if values.len() > 1_000_000 {
                     return Err(self.error("for-loop iteration safety limit exceeded (1,000,000)", *span));
                 }
@@ -2322,6 +2326,13 @@ len(mounts) + len(alias_mounts)
         assert!(tuple.message.contains("cannot store a collection derived from a shared reference"));
         let dict = run("function inspect(values: List):\n    let alias = {\"nested\": values}\n    push(alias[\"nested\"], 9)\nmut items = [1]\ninspect(&items)\n").unwrap_err();
         assert!(dict.message.contains("cannot store a collection derived from a shared reference"));
+    }
+
+    #[test]
+    fn shared_reference_iteration_cannot_extract_nested_mutable_collections() {
+        let error = run("function inspect(values: List):\n    for item in values:\n        push(item, 9)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
+        assert!(error.message.contains("cannot iterate mutable nested collections through a shared reference"));
+        assert_eq!(run("function total(values: List):\n    mut sum = 0\n    for item in values:\n        sum = sum + item\n    return sum\nlet items = [1, 2, 3]\ntotal(&items)\n").unwrap(), Value::Integer(6));
     }
 
 }
