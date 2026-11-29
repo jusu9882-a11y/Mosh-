@@ -1571,6 +1571,47 @@ function main():
     }
 
     #[test]
+    fn reference_parameter_contracts_require_explicit_matching_borrows() {
+        assert!(checked(
+            "function inspect(value: &String):\n    print(value)\nlet message = \"hello\"\ninspect(&message)\n"
+        ).is_ok());
+        let missing_borrow = checked(
+            "function inspect(value: &String):\n    print(value)\nlet message = \"hello\"\ninspect(message)\n"
+        ).unwrap_err();
+        assert!(missing_borrow.iter().any(|error| error.message.contains("argument 1 to 'inspect': expected &String, found String")));
+
+        assert!(checked(
+            "function update(value: &mut String):\n    value = \"updated\"\nmut message = \"hello\"\nupdate(&mut message)\n"
+        ).is_ok());
+        let shared_for_exclusive = checked(
+            "function update(value: &mut String):\n    value = \"updated\"\nmut message = \"hello\"\nupdate(&message)\n"
+        ).unwrap_err();
+        assert!(shared_for_exclusive.iter().any(|error| error.message.contains("expected &mut String, found &String")));
+    }
+
+    #[test]
+    fn mutable_reference_arguments_can_safely_reborrow_as_shared() {
+        assert!(checked(
+            "function inspect(value: &String):\n    print(value)\nfunction relay(value: &mut String):\n    inspect(&value)\nmut message = \"hello\"\nrelay(&mut message)\n"
+        ).is_ok());
+    }
+
+    #[test]
+    fn mutable_reference_parameters_can_be_forwarded_exclusively() {
+        assert!(checked(
+            "function increment(value: &mut Int):\n    value = value + 1\nfunction relay(value: &mut Int):\n    increment(&mut value)\nmut count = 1\nrelay(&mut count)\n"
+        ).is_ok());
+    }
+
+    #[test]
+    fn reference_return_types_are_rejected_without_lifetime_contracts() {
+        let errors = checked(
+            "function invalid(value: &String) -> &String:\n    return value\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("reference return types are not supported until explicit lifetime contracts are implemented")));
+    }
+
+    #[test]
     fn generic_collection_parameters_are_owned_values() {
         let errors = checked("function consume(items: List<String>):\n    print(items)\nlet words: List<String> = [\"one\", \"two\"]\nconsume(words)\nprint(words)\n").unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("use of moved value 'words'")));
