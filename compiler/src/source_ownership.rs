@@ -126,6 +126,8 @@ impl Analyzer {
     fn kind_of(&self, expr: &Expr) -> ValueKind {
         match expr {
             Expr::String { .. } => ValueKind::Owned,
+            Expr::Integer { .. } | Expr::Float { .. } | Expr::Boolean { .. } => ValueKind::Copy,
+            Expr::Member { .. } => ValueKind::UnknownOwned,
             Expr::List { elements, .. } => ValueKind::List(Box::new(
                 elements.first().map(|element| self.kind_of(element)).unwrap_or(ValueKind::Unknown)
             )),
@@ -158,11 +160,11 @@ impl Analyzer {
                             ValueKind::Owned => ValueKind::Owned,
                             _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
                         }).unwrap_or(ValueKind::List(Box::new(ValueKind::UnknownOwned))),
-                        _ => self.function_returns.get(name).cloned().unwrap_or(ValueKind::Unknown),
+                        _ => self.function_returns.get(name).cloned().unwrap_or(ValueKind::UnknownOwned),
                     }
-                } else { ValueKind::Unknown }
+                } else { ValueKind::UnknownOwned }
             }
-            _ => ValueKind::Copy,
+            _ => ValueKind::UnknownOwned,
         }
     }
 
@@ -447,6 +449,19 @@ mod tests {
     #[test]
     fn function_return_annotations_preserve_nested_collection_ownership() {
         assert!(check("function build() -> List<List<String>>:\n    return [[\"owned\"]]\nlet rows = build()\nlet row = rows[0]\nprint(rows[0])\n").is_err());
+    }
+
+    #[test]
+    fn unannotated_function_results_are_treated_as_owned() {
+        let errors = check("function build():\n    return [\"owned\"]\nlet items = build()\nlet item = items[0]\nprint(items[0])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'items'")));
+    }
+
+    #[test]
+    fn unknown_values_are_not_assumed_copyable() {
+        let errors = check("let external = source.value\nlet moved = external\nprint(external)\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'external'")));
+        assert!(check("let count = 10\nlet copy = count\nprint(count)\n").is_ok());
     }
 
     #[test]
