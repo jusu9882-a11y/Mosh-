@@ -149,7 +149,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
                     _ => None,
                 }).collect::<HashSet<_>>();
                 if returned.len() == 1 {
-                    if let Some(Some(index)) = returned.iter().next() {
+                    if let Some(index) = returned.iter().next() {
                         analyzer.function_reference_returns.insert(name.clone(), *index);
                     }
                 }
