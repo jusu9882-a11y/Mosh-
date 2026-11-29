@@ -134,6 +134,7 @@ struct Analyzer {
     reference_returns: Vec<bool>,
     function_reference_returns: HashMap<String, usize>,
     function_parameter_mutability: HashMap<String, Vec<bool>>,
+    ambiguous_reference_returns: HashSet<String>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
@@ -145,14 +146,16 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
         if let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement {
             analyzer.function_returns.insert(name.clone(), ValueKind::from_type_name(&ty.name));
             if ty.name.starts_with('&') {
-                let returned = body.iter().filter_map(|child| match child {
-                    Stmt::Return { value: Some(Expr::Identifier { name, .. }), .. } => params.iter().position(|parameter| parameter.name == *name && parameter.ty.name.starts_with('&')),
-                    _ => None,
-                }).collect::<HashSet<_>>();
-                if returned.len() == 1 {
-                    if let Some(index) = returned.iter().next() {
-                        analyzer.function_reference_returns.insert(name.clone(), *index);
-                    }
+                let mut returned = Vec::new();
+                collect_return_expressions(body, &mut returned);
+                let origins = returned.iter().map(|expr|
+                    parameter_origin_index(expr, params, &analyzer.function_reference_returns)
+                ).collect::<Vec<_>>();
+                let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
+                if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
+                    analyzer.function_reference_returns.insert(name.clone(), *distinct.iter().next().unwrap());
+                } else if !origins.is_empty() {
+                    analyzer.ambiguous_reference_returns.insert(name.clone());
                 }
             }
         }
@@ -171,16 +174,17 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
         for statement in &program.statements {
             let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement else { continue; };
             if !ty.name.starts_with('&') || analyzer.function_reference_returns.contains_key(name) { continue; }
-            for child in body {
-                let Stmt::Return { value: Some(Expr::Call { callee, arguments, .. }), .. } = child else { continue; };
-                let Expr::Identifier { name: callee_name, .. } = callee.as_ref() else { continue; };
-                let Some(callee_index) = analyzer.function_reference_returns.get(callee_name).copied() else { continue; };
-                let Some(Expr::Identifier { name: forwarded_name, .. }) = arguments.get(callee_index) else { continue; };
-                if let Some(parameter_index) = params.iter().position(|parameter| parameter.name == *forwarded_name && parameter.ty.name.starts_with('&')) {
-                    analyzer.function_reference_returns.insert(name.clone(), parameter_index);
-                    changed = true;
-                    break;
-                }
+            let mut returned = Vec::new();
+            collect_return_expressions(body, &mut returned);
+            let origins = returned.iter().map(|expr|
+                parameter_origin_index(expr, params, &analyzer.function_reference_returns)
+            ).collect::<Vec<_>>();
+            let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
+            if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
+                analyzer.function_reference_returns.insert(name.clone(), *distinct.iter().next().unwrap());
+                changed = true;
+            } else if !origins.is_empty() {
+                analyzer.ambiguous_reference_returns.insert(name.clone());
             }
         }
     }
@@ -509,6 +513,9 @@ impl Analyzer {
             Stmt::Return { value: Some(value), span } => {
                 let expects_reference = self.reference_returns.last().copied().unwrap_or(false);
                 if expects_reference {
+                    if self.current_functions.last().is_some_and(|name| self.ambiguous_reference_returns.contains(name)) {
+                        self.error("reference return has multiple possible input origins; all return paths must use the same input reference", *span);
+                    }
                     let origin = self.reference_origin_of_expr(value);
                     match origin {
                         Some(origin @ ReferenceOrigin::Parameter { .. }) if self.origin_is_live(&origin) => {}
