@@ -364,6 +364,9 @@ impl Interpreter {
                     Expr::Identifier { name, .. } => {
                         for scope in self.scopes.iter_mut().rev() {
                             if let Some(binding) = scope.get_mut(name) {
+                                if binding.read_only_reference {
+                                    return Err(RuntimeError { message: format!("cannot reassign shared reference parameter '{name}'"), code: "SHARED_REFERENCE_REASSIGNMENT".into(), span: *span });
+                                }
                                 if !binding.mutable {
                                     return Err(RuntimeError { message: format!("cannot assign to immutable variable '{name}'; declare it with 'mut'"), code: "IMMUTABLE_ASSIGNMENT".into(), span: *span });
                                 }
@@ -2288,6 +2291,12 @@ len(mounts) + len(alias_mounts)
         assert!(nested_alias.message.contains("cannot store a collection derived from a shared reference"));
         let returned = run("function expose(values: List):\n    return values\nmut items = [1]\nlet alias = expose(&items)\n").unwrap_err();
         assert!(returned.message.contains("cannot return a collection derived from a shared reference"));
+    }
+
+    #[test]
+    fn mutable_shared_reference_parameter_cannot_be_reassigned() {
+        let error = run("function replace(mut values: List):\n    values = [9]\nmut items = [1]\nreplace(&items)\n").unwrap_err();
+        assert!(error.message.contains("cannot reassign shared reference parameter 'values'"));
     }
 
 }
