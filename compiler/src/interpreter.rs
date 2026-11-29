@@ -32,6 +32,41 @@ pub enum Value {
     Nil,
 }
 
+/// Clone a value graph without retaining aliases to mutable collections in the
+/// original graph. The memo preserves shared subgraphs and safely handles cycles.
+fn deep_clone_value(value: &Value, seen: &mut HashMap<(u8, usize), Value>) -> Value {
+    match value {
+        Value::List(values) => {
+            let key = (0, Rc::as_ptr(values) as usize);
+            if let Some(cloned) = seen.get(&key) { return cloned.clone(); }
+            let storage = Rc::new(RefCell::new(Vec::new()));
+            let cloned = Value::List(storage.clone());
+            seen.insert(key, cloned.clone());
+            let items = values.borrow().iter()
+                .map(|item| deep_clone_value(item, seen))
+                .collect();
+            *storage.borrow_mut() = items;
+            cloned
+        }
+        Value::Dict(entries) => {
+            let key = (1, Rc::as_ptr(entries) as usize);
+            if let Some(cloned) = seen.get(&key) { return cloned.clone(); }
+            let storage = Rc::new(RefCell::new(HashMap::new()));
+            let cloned = Value::Dict(storage.clone());
+            seen.insert(key, cloned.clone());
+            let items = entries.borrow().iter()
+                .map(|(name, item)| (name.clone(), deep_clone_value(item, seen)))
+                .collect();
+            *storage.borrow_mut() = items;
+            cloned
+        }
+        Value::Tuple(items) => Value::Tuple(items.iter()
+            .map(|item| deep_clone_value(item, seen))
+            .collect()),
+        _ => value.clone(),
+    }
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -1173,7 +1208,11 @@ impl Interpreter {
                 let entries = entries.borrow();
                 let mut keys: Vec<_> = entries.keys().collect();
                 keys.sort();
-                Ok(Value::List(Rc::new(RefCell::new(keys.into_iter().map(|key| entries[key].clone()).collect()))))
+                let mut seen = HashMap::new();
+                let values = keys.into_iter()
+                    .map(|key| deep_clone_value(&entries[key], &mut seen))
+                    .collect();
+                Ok(Value::List(Rc::new(RefCell::new(values))))
             }
             "sorted" => {
                 if args.len() != 1 { return Err(self.error("sorted() expects exactly one list or tuple", span)); }
@@ -1207,12 +1246,18 @@ impl Interpreter {
                 if args.len() != 1 { return Err(self.error("reverse() expects exactly one list, tuple, or string", span)); }
                 match &args[0] {
                     Value::List(values) => {
-                        let mut reversed = values.borrow().clone();
+                        let mut seen = HashMap::new();
+                        let mut reversed: Vec<_> = values.borrow().iter()
+                            .map(|value| deep_clone_value(value, &mut seen))
+                            .collect();
                         reversed.reverse();
                         Ok(Value::List(Rc::new(RefCell::new(reversed))))
                     }
                     Value::Tuple(values) => {
-                        let mut reversed = values.clone();
+                        let mut seen = HashMap::new();
+                        let mut reversed: Vec<_> = values.iter()
+                            .map(|value| deep_clone_value(value, &mut seen))
+                            .collect();
                         reversed.reverse();
                         Ok(Value::List(Rc::new(RefCell::new(reversed))))
                     }
