@@ -419,7 +419,7 @@ impl Checker {
                         }
                         self.define(
                             &parameter.name,
-                            Variable { ty, mutable: false },
+                            Variable { ty, mutable: true },
                             parameter.span,
                         );
                     }
