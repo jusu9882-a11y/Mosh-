@@ -155,7 +155,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
                 let mut returned = Vec::new();
                 collect_return_expressions(body, &mut returned);
                 let origins = returned.iter().map(|expr|
-                    parameter_origin_index(expr, params, &analyzer.function_reference_returns)
+                    parameter_origin_index(expr, params, crate::parser::reference_type_parts(&ty.name).and_then(|(lifetime, _, _)| lifetime), &analyzer.function_reference_returns)
                 ).collect::<Vec<_>>();
                 let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
                 if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
@@ -170,7 +170,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
         if let Stmt::Function { name, params, .. } = statement {
             analyzer.function_parameter_mutability.insert(
                 name.clone(),
-                params.iter().map(|parameter| parameter.ty.name.starts_with("&mut ")).collect(),
+                params.iter().map(|parameter| crate::parser::reference_type_parts(&parameter.ty.name).is_some_and(|(_, mutable, _)| mutable)).collect(),
             );
         }
     }
@@ -183,7 +183,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
             let mut returned = Vec::new();
             collect_return_expressions(body, &mut returned);
             let origins = returned.iter().map(|expr|
-                parameter_origin_index(expr, params, &analyzer.function_reference_returns)
+                parameter_origin_index(expr, params, crate::parser::reference_type_parts(&ty.name).and_then(|(lifetime, _, _)| lifetime), &analyzer.function_reference_returns)
             ).collect::<Vec<_>>();
             let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
             if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
@@ -238,16 +238,20 @@ fn block_always_returns(body: &[Stmt]) -> bool {
 fn parameter_origin_index(
     expression: &Expr,
     parameters: &[crate::parser::Parameter],
+    expected_lifetime: Option<&str>,
     known_returns: &HashMap<String, usize>,
 ) -> Option<usize> {
     match expression {
-        Expr::Identifier { name, .. } => parameters.iter().position(|parameter|
-            parameter.name == *name && parameter.ty.name.starts_with('&')),
-        Expr::Unary { operand, .. } => parameter_origin_index(operand, parameters, known_returns),
+        Expr::Identifier { name, .. } => parameters.iter().position(|parameter| {
+            if parameter.name != *name { return false; }
+            let Some((lifetime, _, _)) = crate::parser::reference_type_parts(&parameter.ty.name) else { return false; };
+            expected_lifetime.is_none() || lifetime == expected_lifetime
+        }),
+        Expr::Unary { operand, .. } => parameter_origin_index(operand, parameters, expected_lifetime, known_returns),
         Expr::Call { callee, arguments, .. } => {
             let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
             let index = *known_returns.get(name)?;
-            parameter_origin_index(arguments.get(index)?, parameters, known_returns)
+            parameter_origin_index(arguments.get(index)?, parameters, expected_lifetime, known_returns)
         }
         _ => None,
     }
@@ -621,7 +625,10 @@ impl Analyzer {
                 self.reference_returns.push(return_type.as_ref().is_some_and(|ty| ty.name.starts_with('&')));
                 for parameter in params {
                     let parameter_type = parameter.ty.name.as_str();
-                    let kind = ValueKind::from_type_name(parameter_type.trim_start_matches("&mut ").trim_start_matches('&'));
+                    let referent_type = crate::parser::reference_type_parts(parameter_type)
+                        .map(|(_, _, referent)| referent)
+                        .unwrap_or(parameter_type);
+                    let kind = ValueKind::from_type_name(referent_type);
                     let id = self.bind(&parameter.name, kind, true);
                     if parameter_type.starts_with('&') {
                         self.reference_origins.insert(id, ReferenceOrigin::Parameter {
@@ -879,6 +886,17 @@ mod tests {
             "function maybe(flag: Bool, value: &String) -> &String:\n    if flag:\n        return value\n"
         ).unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("does not return a reference on every normal control-flow path")));
+    }
+
+    #[test]
+    fn named_reference_return_origin_selects_the_matching_lifetime_parameter() {
+        assert!(check(
+            "function select(first: &'a String, second: &'b String) -> &'a String:\n    return first\n"
+        ).is_ok());
+        let errors = check(
+            "function invalid(first: &'a String, second: &'b String) -> &'a String:\n    return second\n"
+        ).unwrap_err();
+        assert!(!errors.is_empty());
     }
 
     #[test]

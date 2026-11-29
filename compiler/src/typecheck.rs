@@ -106,7 +106,8 @@ struct Checker {
     functions: HashMap<String, FunctionType>,
     errors: Vec<TypeError>,
     return_types: Vec<Type>,
-    reference_parameters: Vec<HashMap<String, bool>>,
+    reference_parameters: Vec<HashMap<String, (bool, Option<String>)>>,
+    return_reference_lifetimes: Vec<Option<String>>,
     import_aliases: HashSet<String>,
 }
 
@@ -220,11 +221,9 @@ fn type_contains_reference(ty: &Type) -> bool {
 
 fn parse_type_name(source: &str) -> Result<Type, String> {
     let source = source.trim();
-    if let Some(inner) = source.strip_prefix("&mut ") {
-        return Ok(Type::MutableRef(Box::new(parse_type_name(inner)?)));
-    }
-    if let Some(inner) = source.strip_prefix('&') {
-        return Ok(Type::SharedRef(Box::new(parse_type_name(inner)?)));
+    if let Some((_, mutable, inner)) = crate::parser::reference_type_parts(source) {
+        let inner = Box::new(parse_type_name(inner)?);
+        return Ok(if mutable { Type::MutableRef(inner) } else { Type::SharedRef(inner) });
     }
     let Some(open) = source.find('<') else {
         return Type::from_name(source)
@@ -451,7 +450,25 @@ impl Checker {
                 let signature = self.functions.get(name).cloned();
                 self.push_scope();
                 self.return_types.push(result.clone());
-                self.reference_parameters.push(params.iter().filter(|parameter| parameter.ty.name.starts_with('&')).map(|parameter| (parameter.name.clone(), parameter.ty.name.starts_with("&mut "))).collect());
+                let return_lifetime = return_type.as_ref()
+                    .and_then(|ty| crate::parser::reference_type_parts(&ty.name))
+                    .and_then(|(lifetime, _, _)| lifetime.map(str::to_owned));
+                if let Some(lifetime) = return_lifetime.as_deref() {
+                    let has_origin = params.iter().any(|parameter| {
+                        crate::parser::reference_type_parts(&parameter.ty.name)
+                            .and_then(|(candidate, _, _)| candidate)
+                            == Some(lifetime)
+                    });
+                    if !has_origin {
+                        self.error(format!("return lifetime '{lifetime} is not declared by any reference parameter"), return_type.as_ref().unwrap().span);
+                    }
+                }
+                self.return_reference_lifetimes.push(return_lifetime);
+                self.reference_parameters.push(params.iter().filter_map(|parameter| {
+                    crate::parser::reference_type_parts(&parameter.ty.name).map(|(lifetime, mutable, _)| {
+                        (parameter.name.clone(), (mutable, lifetime.map(str::to_owned)))
+                    })
+                }).collect());
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
                         if let Some(sig) = &signature {
@@ -487,6 +504,7 @@ impl Checker {
                     );
                 }
                 self.reference_parameters.pop();
+                self.return_reference_lifetimes.pop();
                 self.return_types.pop();
                 self.pop_scope();
                 let _ = span;
@@ -541,9 +559,15 @@ impl Checker {
                     if let Some(name) = returned_parameter {
                         let actual = self.lookup(name).map(|variable| variable.ty).unwrap_or(Type::Unknown);
                         let requires_mutable = matches!(expected, Type::MutableRef(_));
-                        let source_is_mutable = self.reference_parameters.last().and_then(|params| params.get(name)).copied().unwrap_or(false);
+                        let (source_is_mutable, source_lifetime) = self.reference_parameters.last()
+                            .and_then(|params| params.get(name)).cloned().unwrap_or((false, None));
                         if requires_mutable && !source_is_mutable {
                             self.error("cannot return &mut from a shared reference parameter", *span);
+                        }
+                        if let Some(required_lifetime) = self.return_reference_lifetimes.last().and_then(Option::as_deref) {
+                            if source_lifetime.as_deref() != Some(required_lifetime) {
+                                self.error(format!("returned reference does not satisfy lifetime '{required_lifetime}"), *span);
+                            }
                         }
                         let inner = match expected { Type::SharedRef(inner) | Type::MutableRef(inner) => *inner, _ => unreachable!() };
                         self.expect_type(actual, inner, *span, "returned reference target type mismatch");
@@ -1692,6 +1716,23 @@ function main():
             "function escape(value: &String) -> &String:\n    let local = \"temporary\"\n    return &local\n"
         ).unwrap_err();
         assert!(errors.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
+    }
+
+    #[test]
+    fn named_lifetimes_bind_reference_returns_to_matching_inputs() {
+        assert!(checked(
+            "function forward(value: &'a String) -> &'a String:\n    return value\nfunction consume(value: &'a String):\n    print(value)\nlet message = \"stable\"\nconsume(forward(&message))\n"
+        ).is_ok());
+
+        let mismatched = checked(
+            "function invalid(first: &'a String, second: &'b String) -> &'a String:\n    return second\n"
+        ).unwrap_err();
+        assert!(mismatched.iter().any(|error| error.message.contains("does not satisfy lifetime 'a")));
+
+        let unbound = checked(
+            "function invalid(value: &'a String) -> &'b String:\n    return value\n"
+        ).unwrap_err();
+        assert!(unbound.iter().any(|error| error.message.contains("return lifetime 'b is not declared")));
     }
 
     #[test]

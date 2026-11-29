@@ -7,6 +7,27 @@ pub struct TypeExpr {
     pub name: String,
     pub span: Span,
 }
+
+/// Split a reference type spelling into its optional named lifetime, mutability,
+/// and referent type. Examples: `&T`, `&mut T`, `&'a T`, `&'a mut T`.
+pub fn reference_type_parts(name: &str) -> Option<(Option<&str>, bool, &str)> {
+    let mut rest = name.strip_prefix('&')?;
+    let mut lifetime = None;
+    if rest.starts_with('\'') {
+        let end = rest.find(char::is_whitespace)?;
+        let label = &rest[1..end];
+        if label.is_empty() { return None; }
+        lifetime = Some(label);
+        rest = rest[end..].trim_start();
+    }
+    let (mutable, referent) = if let Some(referent) = rest.strip_prefix("mut ") {
+        (true, referent)
+    } else {
+        (false, rest)
+    };
+    if referent.trim().is_empty() { return None; }
+    Some((lifetime, mutable, referent.trim()))
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
     pub name: String,
@@ -489,8 +510,11 @@ impl<'a> Parser<'a> {
     fn type_expr(&mut self) -> Result<TypeExpr, ParseError> {
         let reference = if self.check(&TokenKind::Ampersand) {
             let ampersand = self.advance().span;
+            let lifetime = if self.check(&TokenKind::Lifetime) {
+                Some(self.advance().lexeme.clone())
+            } else { None };
             let mutable = self.take(&TokenKind::Mut);
-            Some((if mutable { "&mut " } else { "&" }, ampersand))
+            Some((lifetime, mutable, ampersand))
         } else { None };
         if !self.check(&TokenKind::Identifier) {
             return Err(self.error("expected a type name"));
@@ -498,7 +522,13 @@ impl<'a> Parser<'a> {
         let token = self.advance().clone();
         let mut name = token.lexeme;
         let mut span = token.span;
-        if let Some((prefix, prefix_span)) = reference {
+        if let Some((lifetime, mutable, prefix_span)) = reference {
+            let prefix = match (lifetime, mutable) {
+                (Some(lifetime), true) => format!("&{lifetime} mut "),
+                (Some(lifetime), false) => format!("&{lifetime} "),
+                (None, true) => "&mut ".to_owned(),
+                (None, false) => "&".to_owned(),
+            };
             name = format!("{prefix}{name}");
             span = join(prefix_span, token.span);
         }
@@ -853,6 +883,20 @@ mod tests {
     fn parsed(source: &str) -> Result<super::Program, super::ParseError> {
         let tokens = tokenize(source).expect("source should tokenize");
         parse(&tokens)
+    }
+
+    #[test]
+    fn parses_named_lifetimes_on_reference_parameters_and_returns() {
+        let program = parsed(
+            "function forward(value: &'a String, target: &'b mut String) -> &'a String:\n    return value\n"
+        ).unwrap();
+        let Stmt::Function { params, return_type: Some(return_type), .. } = &program.statements[0] else {
+            panic!("expected function declaration");
+        };
+        assert_eq!(params[0].ty.name, "&'a String");
+        assert_eq!(params[1].ty.name, "&'b mut String");
+        assert_eq!(return_type.name, "&'a String");
+        assert_eq!(super::reference_type_parts(&params[1].ty.name), Some((Some("b"), true, "String")));
     }
 
     #[test]
