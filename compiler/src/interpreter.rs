@@ -402,6 +402,9 @@ impl Interpreter {
                     Some(expr) => {
                         let derived_from_shared = self.expression_contains_shared_collection_source(expr);
                         let value = self.eval(expr)?;
+                        if Self::contains_reference_value(&value) {
+                            return Err(self.error("cannot store a reference or an aggregate containing references", *span));
+                        }
                         if derived_from_shared && Self::contains_mutable_collection(&value) {
                             return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
                         }
@@ -419,6 +422,9 @@ impl Interpreter {
             Stmt::Assign { target, value, span } => {
                 let derived_from_shared = self.expression_contains_shared_collection_source(value);
                 let next = self.eval(value)?;
+                if Self::contains_reference_value(&next) {
+                    return Err(self.error("cannot store a reference or an aggregate containing references", *span));
+                }
                 if derived_from_shared && Self::contains_mutable_collection(&next) {
                     return Err(self.error("cannot store a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
                 }
@@ -528,6 +534,9 @@ impl Interpreter {
                             }
                         }
                         let result = self.eval(expr)?;
+                        if Self::contains_reference_value(&result) {
+                            return Err(self.error("references cannot escape inside aggregates", *span));
+                        }
                         if derived_from_shared && Self::contains_mutable_collection(&result) {
                             return Err(self.error("cannot return a collection derived from a shared reference; this would let mutable data escape its read-only borrow", *span));
                         }
@@ -599,6 +608,16 @@ impl Interpreter {
             }
         }
         Ok(())
+    }
+
+    fn contains_reference_value(value: &Value) -> bool {
+        match value {
+            Value::Reference(_, _) => true,
+            Value::List(values) => values.borrow().iter().any(Self::contains_reference_value),
+            Value::Dict(values) => values.borrow().values().any(Self::contains_reference_value),
+            Value::Tuple(values) => values.iter().any(Self::contains_reference_value),
+            _ => false,
+        }
     }
 
     fn contains_mutable_collection(value: &Value) -> bool {
