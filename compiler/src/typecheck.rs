@@ -1572,7 +1572,7 @@ function main():
 
     #[test]
     fn function_parameters_can_be_rebound_locally_or_through_mutable_borrows() {
-        assert!(checked("function increment(value: Int):\\n    value = value + 1\\nmut count = 4\\nincrement(&mut count)\\n").is_ok());
+        assert!(checked("function increment(value: Int):\n    value = value + 1\nmut count = 4\nincrement(&mut count)\n").is_ok());
     }
 
 }
