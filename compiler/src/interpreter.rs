@@ -2104,6 +2104,15 @@ message
     }
 
     #[test]
+    fn loop_iteration_does_not_alias_nested_mutable_collections() {
+        let list_source = "mut matrix = [[1]]\nfor row in matrix:\n    push(row, 2)\nlen(matrix[0])\n";
+        assert_eq!(run(list_source).unwrap(), Value::Integer(1));
+
+        let tuple_source = "let pair = ([1],)\nfor item in pair:\n    push(item, 2)\nlen(pair[0])\n";
+        assert_eq!(run(tuple_source).unwrap(), Value::Integer(1));
+    }
+
+    #[test]
     fn camera_vision_statistics_respect_row_and_pixel_strides() {
         let mut interpreter = Interpreter::new();
         interpreter.set_camera_frame(Some(LumaFrame::new(2, 2, 0, 7, 4, 2, vec![10, 0, 20, 0, 30, 0, 40]).unwrap()));
