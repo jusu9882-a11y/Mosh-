@@ -16,6 +16,15 @@ pub struct SourceOwnershipError {
     pub span: Span,
 }
 
+/// A reference's provenance is the original owner, not the local parameter
+/// name used to forward it. Parameter origins are symbolic links to caller-owned
+/// values and therefore remain valid only while that parameter binding is active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReferenceOrigin {
+    Local { binding_id: u64, scope_depth: usize },
+    Parameter { binding_id: u64, function: String, parameter: String },
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum ValueKind {
     Copy,
@@ -120,6 +129,9 @@ struct Analyzer {
     next_binding_id: u64,
     errors: Vec<SourceOwnershipError>,
     function_returns: HashMap<String, ValueKind>,
+    reference_origins: HashMap<u64, ReferenceOrigin>,
+    current_functions: Vec<String>,
+    reference_returns: Vec<bool>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
@@ -188,12 +200,41 @@ impl Analyzer {
         }
     }
 
-    fn bind(&mut self, name: &str, kind: ValueKind, mutable: bool) {
+    fn bind(&mut self, name: &str, kind: ValueKind, mutable: bool) -> u64 {
         let id = self.next_binding_id;
         self.next_binding_id = self.next_binding_id.checked_add(1).expect("binding identifier space exhausted");
         self.scopes.last_mut().expect("scope exists").insert(name.to_owned(), kind);
         self.binding_ids.last_mut().expect("binding-id scope exists").insert(name.to_owned(), id);
         if mutable { self.mutable_scopes.last_mut().expect("mutable scope exists").insert(name.to_owned()); }
+        id
+    }
+
+    fn reference_origin(&self, place: &Place) -> Option<ReferenceOrigin> {
+        let (name, raw_id) = place.root.rsplit_once('#')?;
+        let binding_id = raw_id.parse::<u64>().ok()?;
+        if binding_id == u64::MAX { return None; }
+        if let Some(origin) = self.reference_origins.get(&binding_id) {
+            return Some(origin.clone());
+        }
+        let scope_depth = self.binding_ids.iter().position(|scope| scope.get(name) == Some(&binding_id))?;
+        Some(ReferenceOrigin::Local { binding_id, scope_depth })
+    }
+
+    fn origin_is_live(&self, origin: &ReferenceOrigin) -> bool {
+        let binding_id = match origin {
+            ReferenceOrigin::Local { binding_id, .. }
+            | ReferenceOrigin::Parameter { binding_id, .. } => binding_id,
+        };
+        self.binding_ids.iter().any(|scope| scope.values().any(|id| id == binding_id))
+    }
+
+    fn origin_description(origin: &ReferenceOrigin) -> String {
+        match origin {
+            ReferenceOrigin::Local { binding_id, scope_depth } =>
+                format!("local owner (binding #{binding_id}, scope {scope_depth})"),
+            ReferenceOrigin::Parameter { function, parameter, .. } =>
+                format!("input reference '{parameter}' of function '{function}'"),
+        }
     }
 
     fn is_mutable_place(&self, place: &Place) -> bool {
@@ -361,20 +402,67 @@ impl Analyzer {
                 }
             }
             Stmt::Expression { expression, .. } => self.read_expression(expression),
-            Stmt::Return { value: Some(value), .. } => self.transfer(value),
+            Stmt::Return { value: Some(value), span } => {
+                let expects_reference = self.reference_returns.last().copied().unwrap_or(false);
+                if expects_reference {
+                    let origin = match value {
+                        Expr::Identifier { .. } => self.place(value).and_then(|place| self.reference_origin(&place)),
+                        Expr::Unary { operator, operand, .. }
+                            if matches!(operator, crate::lexer::TokenKind::Ampersand | crate::lexer::TokenKind::Mut) =>
+                                self.place(operand).and_then(|place| self.reference_origin(&place)),
+                        _ => None,
+                    };
+                    match origin {
+                        Some(origin @ ReferenceOrigin::Parameter { .. }) if self.origin_is_live(&origin) => {}
+                        Some(origin) => self.error(
+                            format!("returned reference would outlive its {} origin", Self::origin_description(&origin)),
+                            *span,
+                        ),
+                        None => self.error(
+                            "reference return must originate from a reference parameter; local values and temporaries cannot escape",
+                            *span,
+                        ),
+                    }
+                } else if let Expr::Unary { operator, operand, .. } = value {
+                    if matches!(operator, crate::lexer::TokenKind::Ampersand | crate::lexer::TokenKind::Mut) {
+                        let origin = self.place(operand).and_then(|place| self.reference_origin(&place));
+                        let message = match origin {
+                            Some(origin) => format!("cannot return a reference to {}; its owner does not outlive this function", Self::origin_description(&origin)),
+                            None => "cannot return a reference to a local value or temporary".to_owned(),
+                        };
+                        self.error(message, *span);
+                    } else { self.transfer(value); }
+                } else { self.transfer(value); }
+            },
             Stmt::Raise { value, .. } => self.read_expression(value),
-            Stmt::Function { params, body, .. } => {
+            Stmt::Function { name, params, return_type, body, .. } => {
                 self.scopes.push(HashMap::new());
                 self.mutable_scopes.push(HashSet::new());
                 self.binding_ids.push(HashMap::new());
+                self.current_functions.push(name.clone());
+                self.reference_returns.push(return_type.as_ref().is_some_and(|ty| ty.name.starts_with('&')));
                 for parameter in params {
                     let parameter_type = parameter.ty.name.as_str();
-                    let kind = ValueKind::from_type_name(parameter_type);
-                    self.bind(&parameter.name, kind, true);
+                    let kind = ValueKind::from_type_name(parameter_type.trim_start_matches("&mut ").trim_start_matches('&'));
+                    let id = self.bind(&parameter.name, kind, true);
+                    if parameter_type.starts_with('&') {
+                        self.reference_origins.insert(id, ReferenceOrigin::Parameter {
+                            binding_id: id,
+                            function: name.clone(),
+                            parameter: parameter.name.clone(),
+                        });
+                    }
                 }
                 let outer_state = std::mem::take(&mut self.state);
                 for child in body { self.statement(child); }
                 self.state = outer_state;
+                for parameter in params {
+                    if let Some(id) = self.binding_ids.last().and_then(|scope| scope.get(&parameter.name)) {
+                        self.reference_origins.remove(id);
+                    }
+                }
+                self.reference_returns.pop();
+                self.current_functions.pop();
                 self.scopes.pop();
                 self.mutable_scopes.pop();
                 self.binding_ids.pop();
