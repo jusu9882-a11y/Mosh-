@@ -32,6 +32,41 @@ pub enum Value {
     Nil,
 }
 
+/// Clone a value graph without retaining aliases to mutable collections in the
+/// original graph. The memo preserves shared subgraphs and safely handles cycles.
+fn deep_clone_value(value: &Value, seen: &mut HashMap<(u8, usize), Value>) -> Value {
+    match value {
+        Value::List(values) => {
+            let key = (0, Rc::as_ptr(values) as usize);
+            if let Some(cloned) = seen.get(&key) { return cloned.clone(); }
+            let storage = Rc::new(RefCell::new(Vec::new()));
+            let cloned = Value::List(storage.clone());
+            seen.insert(key, cloned.clone());
+            let items = values.borrow().iter()
+                .map(|item| deep_clone_value(item, seen))
+                .collect();
+            *storage.borrow_mut() = items;
+            cloned
+        }
+        Value::Dict(entries) => {
+            let key = (1, Rc::as_ptr(entries) as usize);
+            if let Some(cloned) = seen.get(&key) { return cloned.clone(); }
+            let storage = Rc::new(RefCell::new(HashMap::new()));
+            let cloned = Value::Dict(storage.clone());
+            seen.insert(key, cloned.clone());
+            let items = entries.borrow().iter()
+                .map(|(name, item)| (name.clone(), deep_clone_value(item, seen)))
+                .collect();
+            *storage.borrow_mut() = items;
+            cloned
+        }
+        Value::Tuple(items) => Value::Tuple(items.iter()
+            .map(|item| deep_clone_value(item, seen))
+            .collect()),
+        _ => value.clone(),
+    }
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -1173,7 +1208,11 @@ impl Interpreter {
                 let entries = entries.borrow();
                 let mut keys: Vec<_> = entries.keys().collect();
                 keys.sort();
-                Ok(Value::List(Rc::new(RefCell::new(keys.into_iter().map(|key| entries[key].clone()).collect()))))
+                let mut seen = HashMap::new();
+                let values = keys.into_iter()
+                    .map(|key| deep_clone_value(&entries[key], &mut seen))
+                    .collect();
+                Ok(Value::List(Rc::new(RefCell::new(values))))
             }
             "sorted" => {
                 if args.len() != 1 { return Err(self.error("sorted() expects exactly one list or tuple", span)); }
@@ -1207,12 +1246,18 @@ impl Interpreter {
                 if args.len() != 1 { return Err(self.error("reverse() expects exactly one list, tuple, or string", span)); }
                 match &args[0] {
                     Value::List(values) => {
-                        let mut reversed = values.borrow().clone();
+                        let mut seen = HashMap::new();
+                        let mut reversed: Vec<_> = values.borrow().iter()
+                            .map(|value| deep_clone_value(value, &mut seen))
+                            .collect();
                         reversed.reverse();
                         Ok(Value::List(Rc::new(RefCell::new(reversed))))
                     }
                     Value::Tuple(values) => {
-                        let mut reversed = values.clone();
+                        let mut seen = HashMap::new();
+                        let mut reversed: Vec<_> = values.iter()
+                            .map(|value| deep_clone_value(value, &mut seen))
+                            .collect();
                         reversed.reverse();
                         Ok(Value::List(Rc::new(RefCell::new(reversed))))
                     }
@@ -2027,6 +2072,29 @@ message
         assert_eq!(run("let data = {\"b\": 20, \"a\": 10}\nvalues(data)[0]\n").unwrap(), Value::Integer(10));
         assert!(run("sorted([1, \"two\"])\n").unwrap_err().message.contains("all be numbers or all be strings"));
         assert!(run("values([1, 2])\n").unwrap_err().message.contains("dictionary"));
+    }
+
+    #[test]
+    fn collection_helpers_do_not_alias_nested_mutable_values() {
+        let values_source = "mut data = {\"nested\": [1]}\nmut extracted = values(data)\npush(extracted[0], 2)\nlen(data[\"nested\"])\n";
+        assert_eq!(run(values_source).unwrap(), Value::Integer(1));
+
+        let reverse_source = "mut data = [[1], [2]]\nmut extracted = reverse(data)\npush(extracted[0], 9)\nlen(data[1])\n";
+        assert_eq!(run(reverse_source).unwrap(), Value::Integer(1));
+    }
+
+    #[test]
+    fn deep_collection_clone_preserves_cycles_without_aliasing_original_storage() {
+        let original = Rc::new(RefCell::new(Vec::new()));
+        let value = Value::List(original.clone());
+        original.borrow_mut().push(value.clone());
+
+        let cloned = super::deep_clone_value(&value, &mut HashMap::new());
+        let Value::List(cloned_storage) = cloned else { panic!("expected cloned list"); };
+        let nested = cloned_storage.borrow();
+        let Value::List(nested_storage) = &nested[0] else { panic!("expected nested list"); };
+        assert!(Rc::ptr_eq(&cloned_storage, nested_storage));
+        assert!(!Rc::ptr_eq(&original, &cloned_storage));
     }
 
     #[test]
