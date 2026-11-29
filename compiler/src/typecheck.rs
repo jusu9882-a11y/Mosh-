@@ -1354,7 +1354,7 @@ mod tests {
     #[test]
     fn supports_recursively_nested_generic_collection_types() {
         assert!(checked(
-            "let matrix: List<List<Int>> = [[1, 2], [3, 4]]\nlet first_row: List<Int> = matrix[0]\nlet first: Int = matrix[0][0]\nlet lookup: Dict<String, List<Int>> = {\"scores\": [8, 9]}\nlet score: Int = lookup[\"scores\"][1]\nlet records: List<Dict<String, Int>> = [{\"age\": 30}]\nlet age: Int = records[0][\"age\"]\nlet nested_tuple: Tuple<String, List<Int>> = (\"values\", [4, 5])\nlet tuple_value: Int = nested_tuple[1][0]\n"
+            "let matrix: List<List<Int>> = [[1, 2], [3, 4]]\nlet first: Int = matrix[0][0]\nlet first_row: List<Int> = matrix[0]\nlet lookup: Dict<String, List<Int>> = {\"scores\": [8, 9]}\nlet score: Int = lookup[\"scores\"][1]\nlet records: List<Dict<String, Int>> = [{\"age\": 30}]\nlet age: Int = records[0][\"age\"]\nlet nested_tuple: Tuple<String, List<Int>> = (\"values\", [4, 5])\nlet tuple_value: Int = nested_tuple[1][0]\n"
         ).is_ok());
         assert!(checked(
             "function first_row(rows: List<List<Int>>) -> List<Int>:\n    return rows[0]\nlet result: Int = first_row([[6, 7]])[0]\n"

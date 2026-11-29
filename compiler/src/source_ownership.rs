@@ -16,8 +16,80 @@ pub struct SourceOwnershipError {
     pub span: Span,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ValueKind { Copy, Owned }
+#[derive(Clone, PartialEq, Eq)]
+enum ValueKind {
+    Copy,
+    Owned,
+    List(Box<ValueKind>),
+    Dict(Box<ValueKind>),
+    Tuple(Vec<ValueKind>),
+    Unknown,
+    UnknownOwned,
+}
+
+impl ValueKind {
+    fn owns_data(&self) -> bool {
+        match self {
+            Self::Copy | Self::Unknown => false,
+            Self::Owned | Self::UnknownOwned => true,
+            Self::List(_) | Self::Dict(_) | Self::Tuple(_) => true,
+        }
+    }
+
+    fn from_type_name(name: &str) -> Self {
+        let name = name.trim();
+        if name == "String" { return Self::Owned; }
+        if name == "List" { return Self::List(Box::new(Self::UnknownOwned)); }
+        if name == "Dict" { return Self::Dict(Box::new(Self::UnknownOwned)); }
+        if name == "Tuple" { return Self::Tuple(vec![Self::UnknownOwned]); }
+        if let Some(inner) = generic_arguments(name, "List") {
+            return Self::List(Box::new(Self::from_type_name(inner.first().map(String::as_str).unwrap_or(""))));
+        }
+        if let Some(inner) = generic_arguments(name, "Dict") {
+            return Self::Dict(Box::new(Self::from_type_name(inner.get(1).map(String::as_str).unwrap_or(""))));
+        }
+        if let Some(inner) = generic_arguments(name, "Tuple") {
+            return Self::Tuple(inner.iter().map(|part| Self::from_type_name(part)).collect());
+        }
+        if matches!(name, "Int" | "Float" | "Bool" | "Unit") { Self::Copy } else { Self::Unknown }
+    }
+
+    fn indexed(&self, index: &Expr) -> Self {
+        match self {
+            Self::List(element) | Self::Dict(element) => (**element).clone(),
+            Self::Tuple(elements) => {
+                if let Expr::Integer { value, .. } = index {
+                    value.parse::<usize>().ok().and_then(|i| elements.get(i)).cloned().unwrap_or(Self::Unknown)
+                } else { Self::Unknown }
+            }
+            Self::Owned => Self::Copy,
+            Self::Copy => Self::Copy,
+            Self::Unknown => Self::Unknown,
+            Self::UnknownOwned => Self::UnknownOwned,
+        }
+    }
+}
+
+fn generic_arguments<'a>(name: &'a str, outer: &str) -> Option<Vec<String>> {
+    let rest = name.strip_prefix(outer)?.strip_prefix('<')?;
+    let inner = rest.strip_suffix('>')?;
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut parts = Vec::new();
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(inner[start..index].trim().to_owned());
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if !inner.trim().is_empty() { parts.push(inner[start..].trim().to_owned()); }
+    Some(parts)
+}
 
 #[derive(Default)]
 struct Analyzer {
@@ -27,6 +99,7 @@ struct Analyzer {
     binding_ids: Vec<HashMap<String, u64>>,
     next_binding_id: u64,
     errors: Vec<SourceOwnershipError>,
+    function_returns: HashMap<String, ValueKind>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
@@ -34,6 +107,11 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
     analyzer.scopes.push(HashMap::new());
     analyzer.mutable_scopes.push(HashSet::new());
     analyzer.binding_ids.push(HashMap::new());
+    for statement in &program.statements {
+        if let Stmt::Function { name, return_type: Some(ty), .. } = statement {
+            analyzer.function_returns.insert(name.clone(), ValueKind::from_type_name(&ty.name));
+        }
+    }
     for statement in &program.statements {
         analyzer.statement(statement);
     }
@@ -47,9 +125,43 @@ impl Analyzer {
 
     fn kind_of(&self, expr: &Expr) -> ValueKind {
         match expr {
-            Expr::String { .. } | Expr::List { .. } | Expr::Dict { .. } | Expr::Tuple { .. } => ValueKind::Owned,
-            Expr::Identifier { name, .. } => self.scopes.iter().rev().find_map(|s| s.get(name).copied()).unwrap_or(ValueKind::Copy),
+            Expr::String { .. } => ValueKind::Owned,
+            Expr::List { elements, .. } => ValueKind::List(Box::new(
+                elements.first().map(|element| self.kind_of(element)).unwrap_or(ValueKind::Unknown)
+            )),
+            Expr::Dict { entries, .. } => ValueKind::Dict(Box::new(
+                entries.first().map(|(_, value)| self.kind_of(value)).unwrap_or(ValueKind::Unknown)
+            )),
+            Expr::Tuple { elements, .. } => ValueKind::Tuple(elements.iter().map(|element| self.kind_of(element)).collect()),
+            Expr::Identifier { name, .. } => self.scopes.iter().rev().find_map(|scope| scope.get(name).cloned()).unwrap_or(ValueKind::Unknown),
             Expr::Unary { operand, .. } => self.kind_of(operand),
+            Expr::Index { object, index, .. } => self.kind_of(object).indexed(index),
+            Expr::Call { callee, arguments, .. } => {
+                if let Expr::Identifier { name, .. } = callee.as_ref() {
+                    match name.as_str() {
+                        "pop" => arguments.first().map(|arg| self.kind_of(arg).indexed(&Expr::Integer { value: "0".into(), span: expr_span(arg) })).unwrap_or(ValueKind::Unknown),
+                        "remove" => arguments.first().map(|arg| self.kind_of(arg).indexed(&Expr::String { value: String::new(), span: expr_span(arg) })).unwrap_or(ValueKind::Unknown),
+                        "keys" => ValueKind::List(Box::new(ValueKind::Owned)),
+                        "values" => match arguments.first().map(|arg| self.kind_of(arg)) {
+                            Some(ValueKind::Dict(value)) => ValueKind::List(value),
+                            _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
+                        },
+                        "range" => ValueKind::List(Box::new(ValueKind::Copy)),
+                        "sorted" => arguments.first().map(|arg| match self.kind_of(arg) {
+                            ValueKind::List(element) => ValueKind::List(element),
+                            ValueKind::Tuple(elements) => ValueKind::List(Box::new(elements.first().cloned().unwrap_or(ValueKind::Copy))),
+                            _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
+                        }).unwrap_or(ValueKind::List(Box::new(ValueKind::UnknownOwned))),
+                        "reverse" => arguments.first().map(|arg| match self.kind_of(arg) {
+                            ValueKind::List(element) => ValueKind::List(element),
+                            ValueKind::Tuple(elements) => ValueKind::List(Box::new(elements.first().cloned().unwrap_or(ValueKind::Copy))),
+                            ValueKind::Owned => ValueKind::Owned,
+                            _ => ValueKind::List(Box::new(ValueKind::UnknownOwned)),
+                        }).unwrap_or(ValueKind::List(Box::new(ValueKind::UnknownOwned))),
+                        _ => self.function_returns.get(name).cloned().unwrap_or(ValueKind::Unknown),
+                    }
+                } else { ValueKind::Unknown }
+            }
             _ => ValueKind::Copy,
         }
     }
@@ -92,7 +204,7 @@ impl Analyzer {
                 self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
                 return;
             }
-            if self.kind_of(expr) == ValueKind::Owned {
+            if self.kind_of(expr).owns_data() {
                 if let Err(error) = self.state.move_out(place.clone()) {
                     self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
                 }
@@ -189,15 +301,7 @@ impl Analyzer {
                 self.binding_ids.push(HashMap::new());
                 for parameter in params {
                     let parameter_type = parameter.ty.name.as_str();
-                    let kind = if matches!(parameter_type, "String" | "List" | "Dict" | "Tuple")
-                        || parameter_type.starts_with("List<")
-                        || parameter_type.starts_with("Dict<")
-                        || parameter_type.starts_with("Tuple<")
-                    {
-                        ValueKind::Owned
-                    } else {
-                        ValueKind::Copy
-                    };
+                    let kind = ValueKind::from_type_name(parameter_type);
                     self.bind(&parameter.name, kind, true);
                 }
                 let outer_state = std::mem::take(&mut self.state);
@@ -311,6 +415,32 @@ mod tests {
     fn function_bodies_have_independent_ownership_state() {
         assert!(check("let name = \"outer\"\nfunction consume(value: String):\n    print(value)\nprint(name)\n").is_ok());
     }
+
+    #[test]
+    fn moving_nested_list_element_marks_only_that_projection_moved() {
+        let errors = check("mut matrix: List<List<String>> = [[\"owned\"]]\nlet row = matrix[0]\nprint(matrix[0])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'matrix'")));
+        assert!(check("mut numbers: List<Int> = [1, 2]\nlet first = numbers[0]\nprint(numbers[0])\n").is_ok());
+    }
+
+    #[test]
+    fn moving_nested_dictionary_value_tracks_its_projection() {
+        let errors = check("mut records: Dict<String, List<String>> = {\"items\": [\"owned\"]}\nlet items = records[\"items\"]\nprint(records[\"items\"])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'records'")));
+    }
+
+    #[test]
+    fn tuple_element_ownership_uses_the_selected_element_type() {
+        let errors = check("let pair: Tuple<Int, List<String>> = (1, [\"owned\"])\nlet items = pair[1]\nprint(pair[1])\n").unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("use of moved value 'pair'")));
+        assert!(check("let pair: Tuple<Int, String> = (1, \"copy\")\nlet number = pair[0]\nprint(pair[0])\n").is_ok());
+    }
+
+    #[test]
+    fn function_return_annotations_preserve_nested_collection_ownership() {
+        assert!(check("function build() -> List<List<String>>:\n    return [[\"owned\"]]\nlet rows = build()\nlet row = rows[0]\nprint(rows[0])\n").is_err());
+    }
+
     #[test]
     fn mutable_reference_parameter_can_be_reborrowed_exclusively() {
         assert!(check("function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\n").is_ok());
