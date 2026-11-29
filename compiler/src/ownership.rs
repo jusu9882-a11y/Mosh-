@@ -80,6 +80,7 @@ pub enum OwnershipError {
     ConflictingBorrow(Place),
     UnknownBorrow(BorrowId),
     BorrowedValueAtScopeExit(Place),
+    OwnerOutOfScope(Place),
 }
 
 impl fmt::Display for OwnershipError {
@@ -92,6 +93,7 @@ impl fmt::Display for OwnershipError {
             Self::ConflictingBorrow(place) => write!(f, "conflicting borrow of '{}'", place.root),
             Self::UnknownBorrow(id) => write!(f, "unknown borrow handle {}", id.0),
             Self::BorrowedValueAtScopeExit(place) => write!(f, "cannot end the scope of '{}' while it is borrowed", place.root),
+            Self::OwnerOutOfScope(place) => write!(f, "owner '{}' is out of scope", place.root),
         }
     }
 }
@@ -101,12 +103,17 @@ impl std::error::Error for OwnershipError {}
 #[derive(Debug, Clone, Default)]
 pub struct OwnershipState {
     moved: HashSet<Place>,
+    dead: HashSet<String>,
     borrows: HashMap<BorrowId, (Place, BorrowKind)>,
     next_borrow_id: u64,
 }
 
 impl OwnershipState {
     pub fn new() -> Self { Self::default() }
+
+    fn is_out_of_scope(&self, place: &Place) -> bool {
+        self.dead.contains(&place.root)
+    }
 
     fn is_moved(&self, place: &Place) -> bool {
         self.moved.iter().any(|moved| moved.overlaps(place))
@@ -120,6 +127,9 @@ impl OwnershipState {
     }
 
     pub fn read(&self, place: &Place) -> Result<(), OwnershipError> {
+        if self.is_out_of_scope(place) {
+            return Err(OwnershipError::OwnerOutOfScope(place.clone()));
+        }
         if self.is_moved(place) {
             return Err(OwnershipError::UseAfterMove(place.clone()));
         }
@@ -141,6 +151,9 @@ impl OwnershipState {
     }
 
     pub fn borrow(&mut self, place: Place, kind: BorrowKind) -> Result<BorrowId, OwnershipError> {
+        if self.is_out_of_scope(&place) {
+            return Err(OwnershipError::OwnerOutOfScope(place));
+        }
         if self.is_moved(&place) {
             return Err(OwnershipError::BorrowOfMovedValue(place));
         }
@@ -189,6 +202,7 @@ impl OwnershipState {
     pub fn join(left: &Self, right: &Self) -> Self {
         let mut joined = left.clone();
         joined.moved.extend(right.moved.iter().cloned());
+        joined.dead.extend(right.dead.iter().cloned());
         for (id, borrow) in &right.borrows {
             joined.borrows.entry(*id).or_insert_with(|| borrow.clone());
         }
@@ -204,6 +218,7 @@ impl OwnershipState {
             return Err(OwnershipError::BorrowedValueAtScopeExit(place.clone()));
         }
         self.moved.retain(|place| !roots.contains(&place.root));
+        self.dead.extend(roots.iter().cloned());
         Ok(())
     }
 
@@ -243,6 +258,16 @@ mod tests {
             state.read(&Place::new("items").index(3)),
             Err(OwnershipError::UseAfterMove(_))
         ));
+    }
+
+    #[test]
+    fn scope_exit_marks_owner_dead_and_rejects_future_access() {
+        let mut state = OwnershipState::new();
+        let root = "local#12".to_owned();
+        let place = Place::new(root.clone());
+        state.end_scope(&[root]).unwrap();
+        assert!(matches!(state.read(&place), Err(OwnershipError::OwnerOutOfScope(_))));
+        assert!(matches!(state.borrow(place, BorrowKind::Shared), Err(OwnershipError::OwnerOutOfScope(_))));
     }
 
     #[test]
