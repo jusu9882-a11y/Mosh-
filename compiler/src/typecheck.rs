@@ -1652,6 +1652,17 @@ function main():
     }
 
     #[test]
+    fn mutable_reference_return_is_tied_to_mutable_input() {
+        assert!(checked(
+            "function forward(value: &mut String) -> &mut String:\n    return value\nfunction update(value: &mut String):\n    value = \"updated\"\nmut message = \"before\"\nupdate(forward(&mut message))\n"
+        ).is_ok());
+        let errors = checked(
+            "function invalid(value: &String) -> &mut String:\n    return &mut value\n"
+        ).unwrap_err();
+        assert!(!errors.is_empty());
+    }
+
+    #[test]
     fn references_cannot_be_stored_in_variables_or_nested_aggregates() {
         let local = checked("let message = \"hello\"\nlet alias: &String\n");
         assert!(local.unwrap_err().iter().any(|error| error.message.contains("references may only be declared as function parameter types")));
