@@ -1628,6 +1628,15 @@ function main():
     }
 
     #[test]
+    fn references_cannot_be_stored_in_variables_or_nested_aggregates() {
+        let local = checked("let message = \"hello\"\nlet alias: &String\n");
+        assert!(local.unwrap_err().iter().any(|error| error.message.contains("references may only be declared as function parameter types")));
+        let nested = checked("function consume(values: List<&String>):\n    print(values)\n");
+        assert!(nested.unwrap_err().iter().any(|error| error.message.contains("references cannot be nested inside aggregate types")));
+        assert!(checked("function inspect(value: &List<String>):\n    print(value)\nlet values = [\"a\"]\ninspect(&values)\n").is_ok());
+    }
+
+    #[test]
     fn reference_return_types_are_rejected_without_lifetime_contracts() {
         let errors = checked(
             "function invalid(value: &String) -> &String:\n    return value\n"
