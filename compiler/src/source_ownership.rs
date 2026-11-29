@@ -182,6 +182,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
             let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
             if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
                 analyzer.function_reference_returns.insert(name.clone(), *distinct.iter().next().unwrap());
+                analyzer.ambiguous_reference_returns.remove(name);
                 changed = true;
             } else if !origins.is_empty() {
                 analyzer.ambiguous_reference_returns.insert(name.clone());
@@ -810,6 +811,18 @@ mod tests {
             "function invalid(value: String) -> &String:\n    return value\n"
         ).unwrap_err();
         assert!(owned_parameter.iter().any(|error| error.message.contains("returned reference would outlive its local owner")));
+    }
+
+    #[test]
+    fn reference_return_origin_is_joined_across_control_flow_paths() {
+        assert!(check(
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\\n    if flag:\\n        return first\\n    else:\\n        return first\\nfunction consume(value: &String):\\n    print(value)\\nlet message = \\"stable\\"\\nconsume(choose(true, &message, &message))\\n"
+        ).is_ok());
+
+        let errors = check(
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\\n    if flag:\\n        return first\\n    else:\\n        return second\\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("multiple possible input origins")));
     }
 
     #[test]
