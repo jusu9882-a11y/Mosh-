@@ -615,17 +615,21 @@ impl Analyzer {
                     if self.current_functions.last().is_some_and(|name| self.ambiguous_reference_returns.contains(name)) {
                         self.error("reference return has multiple possible input origins; all return paths must use the same input reference", *span);
                     }
-                    let origin = self.reference_origin_of_expr(value);
-                    match origin {
-                        Some(origin @ ReferenceOrigin::Parameter { .. }) if self.origin_is_live(&origin) => {}
-                        Some(origin) => self.error(
-                            format!("returned reference would outlive its {} origin", Self::origin_description(&origin)),
-                            *span,
-                        ),
-                        None => self.error(
+                    let origins = self.reference_origins_of_expr(value);
+                    if origins.is_empty() {
+                        self.error(
                             "reference return must originate from a reference parameter; local values and temporaries cannot escape",
                             *span,
-                        ),
+                        );
+                    }
+                    for origin in origins {
+                        match origin {
+                            origin @ ReferenceOrigin::Parameter { .. } if self.origin_is_live(&origin) => {}
+                            origin => self.error(
+                                format!("returned reference would outlive its {} origin", Self::origin_description(&origin)),
+                                *span,
+                            ),
+                        }
                     }
                 } else if let Expr::Unary { operator, operand, .. } = value {
                     if matches!(operator, crate::lexer::TokenKind::Ampersand | crate::lexer::TokenKind::Mut) {
