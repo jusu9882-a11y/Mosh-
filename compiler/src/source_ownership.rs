@@ -21,7 +21,7 @@ pub struct SourceOwnershipError {
 /// A reference's provenance is the original owner, not the local parameter
 /// name used to forward it. Parameter origins are symbolic links to caller-owned
 /// values and therefore remain valid only while that parameter binding is active.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ReferenceOrigin {
     Local { binding_id: u64, scope_depth: usize, owner_name: String },
     Parameter { binding_id: u64, function: String, parameter: String, owner_name: String },
@@ -134,7 +134,7 @@ struct Analyzer {
     reference_origins: HashMap<u64, ReferenceOrigin>,
     current_functions: Vec<String>,
     reference_returns: Vec<bool>,
-    function_reference_returns: HashMap<String, usize>,
+    function_reference_returns: HashMap<String, HashSet<usize>>,
     function_parameter_mutability: HashMap<String, Vec<bool>>,
     ambiguous_reference_returns: HashSet<String>,
     incomplete_reference_returns: HashSet<String>,
@@ -154,13 +154,16 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
                 }
                 let mut returned = Vec::new();
                 collect_return_expressions(body, &mut returned);
+                let expected_lifetime = crate::parser::reference_type_parts(&ty.name).and_then(|(lifetime, _, _)| lifetime);
                 let origins = returned.iter().map(|expr|
-                    parameter_origin_index(expr, params, crate::parser::reference_type_parts(&ty.name).and_then(|(lifetime, _, _)| lifetime), &analyzer.function_reference_returns)
+                    parameter_origin_indices(expr, params, expected_lifetime, &analyzer.function_reference_returns)
                 ).collect::<Vec<_>>();
-                let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
-                if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
-                    analyzer.function_reference_returns.insert(name.clone(), *distinct.iter().next().unwrap());
-                } else if !origins.is_empty() {
+                let complete = !origins.is_empty() && origins.iter().all(|origin| !origin.is_empty());
+                let distinct = origins.into_iter().flatten().collect::<HashSet<_>>();
+                let permits_multiple = expected_lifetime.is_some();
+                if complete && (permits_multiple || distinct.len() == 1) {
+                    analyzer.function_reference_returns.insert(name.clone(), distinct);
+                } else if !returned.is_empty() {
                     analyzer.ambiguous_reference_returns.insert(name.clone());
                 }
             }
@@ -179,18 +182,21 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
         changed = false;
         for statement in &program.statements {
             let Stmt::Function { name, params, return_type: Some(ty), body, .. } = statement else { continue; };
-            if !ty.name.starts_with('&') || analyzer.function_reference_returns.contains_key(name) { continue; }
+            if !ty.name.starts_with('&') { continue; }
             let mut returned = Vec::new();
             collect_return_expressions(body, &mut returned);
+            let expected_lifetime = crate::parser::reference_type_parts(&ty.name).and_then(|(lifetime, _, _)| lifetime);
             let origins = returned.iter().map(|expr|
-                parameter_origin_index(expr, params, crate::parser::reference_type_parts(&ty.name).and_then(|(lifetime, _, _)| lifetime), &analyzer.function_reference_returns)
+                parameter_origin_indices(expr, params, expected_lifetime, &analyzer.function_reference_returns)
             ).collect::<Vec<_>>();
-            let distinct = origins.iter().flatten().copied().collect::<HashSet<_>>();
-            if !origins.is_empty() && origins.iter().all(Option::is_some) && distinct.len() == 1 {
-                analyzer.function_reference_returns.insert(name.clone(), *distinct.iter().next().unwrap());
+            let complete = !origins.is_empty() && origins.iter().all(|origin| !origin.is_empty());
+            let distinct = origins.into_iter().flatten().collect::<HashSet<_>>();
+            if complete && (expected_lifetime.is_some() || distinct.len() == 1) {
+                let changed_value = analyzer.function_reference_returns.get(name) != Some(&distinct);
+                analyzer.function_reference_returns.insert(name.clone(), distinct);
                 analyzer.ambiguous_reference_returns.remove(name);
-                changed = true;
-            } else if !origins.is_empty() {
+                if changed_value { changed = true; }
+            } else if !returned.is_empty() {
                 analyzer.ambiguous_reference_returns.insert(name.clone());
             }
         }
@@ -235,25 +241,31 @@ fn block_always_returns(body: &[Stmt]) -> bool {
     false
 }
 
-fn parameter_origin_index(
+fn parameter_origin_indices(
     expression: &Expr,
     parameters: &[crate::parser::Parameter],
     expected_lifetime: Option<&str>,
-    known_returns: &HashMap<String, usize>,
-) -> Option<usize> {
+    known_returns: &HashMap<String, HashSet<usize>>,
+) -> HashSet<usize> {
     match expression {
-        Expr::Identifier { name, .. } => parameters.iter().position(|parameter| {
-            if parameter.name != *name { return false; }
-            let Some((lifetime, _, _)) = crate::parser::reference_type_parts(&parameter.ty.name) else { return false; };
-            expected_lifetime.is_none() || lifetime == expected_lifetime
-        }),
-        Expr::Unary { operand, .. } => parameter_origin_index(operand, parameters, expected_lifetime, known_returns),
+        Expr::Identifier { name, .. } => parameters.iter().enumerate().filter_map(|(index, parameter)| {
+            if parameter.name != *name { return None; }
+            let (lifetime, _, _) = crate::parser::reference_type_parts(&parameter.ty.name)?;
+            (expected_lifetime.is_none() || lifetime == expected_lifetime).then_some(index)
+        }).collect(),
+        Expr::Unary { operand, .. } => parameter_origin_indices(operand, parameters, expected_lifetime, known_returns),
         Expr::Call { callee, arguments, .. } => {
-            let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
-            let index = *known_returns.get(name)?;
-            parameter_origin_index(arguments.get(index)?, parameters, expected_lifetime, known_returns)
+            let Expr::Identifier { name, .. } = callee.as_ref() else { return HashSet::new(); };
+            let Some(indices) = known_returns.get(name) else { return HashSet::new(); };
+            let mut origins = HashSet::new();
+            for index in indices {
+                if let Some(argument) = arguments.get(*index) {
+                    origins.extend(parameter_origin_indices(argument, parameters, expected_lifetime, known_returns));
+                }
+            }
+            origins
         }
-        _ => None,
+        _ => HashSet::new(),
     }
 }
 
@@ -328,16 +340,22 @@ impl Analyzer {
         id
     }
 
-    fn reference_origin_of_expr(&self, expr: &Expr) -> Option<ReferenceOrigin> {
+    fn reference_origins_of_expr(&self, expr: &Expr) -> HashSet<ReferenceOrigin> {
         match expr {
-            Expr::Identifier { .. } => self.place(expr).and_then(|place| self.reference_origin(&place)),
-            Expr::Unary { operand, .. } => self.place(operand).and_then(|place| self.reference_origin(&place)),
+            Expr::Identifier { .. } => self.place(expr).and_then(|place| self.reference_origin(&place)).into_iter().collect(),
+            Expr::Unary { operand, .. } => self.place(operand).and_then(|place| self.reference_origin(&place)).into_iter().collect(),
             Expr::Call { callee, arguments, .. } => {
-                let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
-                let index = *self.function_reference_returns.get(name)?;
-                self.reference_origin_of_expr(arguments.get(index)?)
+                let Expr::Identifier { name, .. } = callee.as_ref() else { return HashSet::new(); };
+                let Some(indices) = self.function_reference_returns.get(name) else { return HashSet::new(); };
+                let mut origins = HashSet::new();
+                for index in indices {
+                    if let Some(argument) = arguments.get(*index) {
+                        origins.extend(self.reference_origins_of_expr(argument));
+                    }
+                }
+                origins
             }
-            _ => None,
+            _ => HashSet::new(),
         }
     }
 
@@ -497,30 +515,37 @@ impl Analyzer {
                                 }
                             } else { self.error("borrow requires a named place", expr_span(argument)); }
                         } else { self.transfer(argument); }
-                    } else if let Some(origin) = self.reference_origin_of_expr(argument) {
-                        self.transfer(argument);
-                        let place = Self::place_for_origin(&origin);
-                        let expects_mutable = match callee.as_ref() {
-                            Expr::Identifier { name, .. } => self.function_parameter_mutability.get(name)
-                                .and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false),
-                            _ => false,
-                        };
-                        let kind = if expects_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
-                        if expects_mutable && !self.is_mutable_place(&place) {
-                            self.error(
-                                format!("cannot exclusively borrow immutable reference origin '{}'", place.root.split('#').next().unwrap_or(&place.root)),
-                                expr_span(argument),
-                            );
+                    } else {
+                        let origins = self.reference_origins_of_expr(argument);
+                        if origins.is_empty() {
+                            self.transfer(argument);
                         } else {
-                            match self.state.borrow(place, kind) {
-                                Ok(id) => {
-                                    active_borrows.push(id);
-                                    active_origins.push((origin, expr_span(argument)));
+                            self.transfer(argument);
+                            let expects_mutable = match callee.as_ref() {
+                                Expr::Identifier { name, .. } => self.function_parameter_mutability.get(name)
+                                    .and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false),
+                                _ => false,
+                            };
+                            let kind = if expects_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
+                            for origin in origins {
+                                let place = Self::place_for_origin(&origin);
+                                if expects_mutable && !self.is_mutable_place(&place) {
+                                    self.error(
+                                        format!("cannot exclusively borrow immutable reference origin '{}'", place.root.split('#').next().unwrap_or(&place.root)),
+                                        expr_span(argument),
+                                    );
+                                    continue;
                                 }
-                                Err(error) => self.error(error.to_string(), expr_span(argument)),
+                                match self.state.borrow(place, kind) {
+                                    Ok(id) => {
+                                        active_borrows.push(id);
+                                        active_origins.push((origin, expr_span(argument)));
+                                    }
+                                    Err(error) => self.error(error.to_string(), expr_span(argument)),
+                                }
                             }
                         }
-                    } else { self.transfer(argument); }
+                    }
                 }
                 for (origin, origin_span) in &active_origins {
                     if !self.origin_is_live(origin) {
@@ -590,17 +615,21 @@ impl Analyzer {
                     if self.current_functions.last().is_some_and(|name| self.ambiguous_reference_returns.contains(name)) {
                         self.error("reference return has multiple possible input origins; all return paths must use the same input reference", *span);
                     }
-                    let origin = self.reference_origin_of_expr(value);
-                    match origin {
-                        Some(origin @ ReferenceOrigin::Parameter { .. }) if self.origin_is_live(&origin) => {}
-                        Some(origin) => self.error(
-                            format!("returned reference would outlive its {} origin", Self::origin_description(&origin)),
-                            *span,
-                        ),
-                        None => self.error(
+                    let origins = self.reference_origins_of_expr(value);
+                    if origins.is_empty() {
+                        self.error(
                             "reference return must originate from a reference parameter; local values and temporaries cannot escape",
                             *span,
-                        ),
+                        );
+                    }
+                    for origin in origins {
+                        match origin {
+                            origin @ ReferenceOrigin::Parameter { .. } if self.origin_is_live(&origin) => {}
+                            origin => self.error(
+                                format!("returned reference would outlive its {} origin", Self::origin_description(&origin)),
+                                *span,
+                            ),
+                        }
                     }
                 } else if let Expr::Unary { operator, operand, .. } = value {
                     if matches!(operator, crate::lexer::TokenKind::Ampersand | crate::lexer::TokenKind::Mut) {
@@ -946,6 +975,33 @@ mod tests {
         assert!(check(
             "function escape(value: String):\n    return &value\n"
         ).is_err());
+    }
+
+    #[test]
+    fn named_lifetime_returns_support_multiple_input_origins() {
+        assert!(check(
+            "function choose(flag: Bool, first: &'a String, second: &'a String) -> &'a String:\n    if flag:\n        return first\n    else:\n        return second\nfunction consume(value: &'a String):\n    print(value)\nlet left = \"left\"\nlet right = \"right\"\nconsume(choose(true, &left, &right))\n"
+        ).is_ok());
+
+        let unnamed = check(
+            "function choose(flag: Bool, first: &String, second: &String) -> &String:\n    if flag:\n        return first\n    else:\n        return second\n"
+        ).unwrap_err();
+        assert!(unnamed.iter().any(|error| error.message.contains("multiple possible input origins")));
+    }
+
+    #[test]
+    fn multi_origin_lifetime_borrows_every_possible_owner() {
+        let errors = check(
+            "function choose(flag: Bool, first: &'a mut String, second: &'a mut String) -> &'a mut String:\n    if flag:\n        return first\n    else:\n        return second\nfunction conflict(first: &'a mut String, second: &'a String):\n    print(second)\nmut left = \"left\"\nmut right = \"right\"\nconflict(choose(true, &mut left, &mut right), &left)\n"
+        ).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("conflicting borrow")));
+    }
+
+    #[test]
+    fn multi_origin_lifetimes_propagate_through_forwarding_functions() {
+        assert!(check(
+            "function choose(flag: Bool, first: &'a String, second: &'a String) -> &'a String:\n    if flag:\n        return first\n    else:\n        return second\nfunction forward(flag: Bool, left: &'a String, right: &'a String) -> &'a String:\n    return choose(flag, left, right)\nfunction consume(value: &'a String):\n    print(value)\nlet left = \"left\"\nlet right = \"right\"\nconsume(forward(false, &left, &right))\n"
+        ).is_ok());
     }
 
 }
