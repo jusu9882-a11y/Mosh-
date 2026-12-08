@@ -37,7 +37,7 @@ impl ModuleRegistry {
                     namespace: "device",
                     implemented: true,
                     description: "Capability-checked hardware and device services",
-                    modules: &["battery", "memory", "ram", "cpu", "storage", "fs", "sensors"],
+                    modules: &["battery", "memory", "ram", "cpu", "storage", "fs", "sensors", "wifi", "nfc"],
                 },
                 ModuleDescriptor {
                     namespace: "web",
