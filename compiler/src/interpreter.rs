@@ -158,7 +158,8 @@ impl fmt::Display for Value {
             Self::NetFunction(module, name) => write!(f, "<net function {module}.{name}>"),
             Self::WebRoot => write!(f, "<web namespace>"),
             Self::WebModule(name) => write!(f, "<web module {name}>"),
-            Self::WebFunction(module, name) => write!(f, "<web function {module}.{name}>"),\n            Self::AiRoot => write!(f, "<ai namespace>"),\n            Self::AiModule(name) => write!(f, "<ai module {name}>"),\n            Self::AiFunction(module, name) => write!(f, "<ai function {module}.{name}>"),
+            Self::WebFunction(module, name) => write!(f, "<web function {module}.{name}>"),
+            Self::AiRoot => write!(f, "<ai namespace>"),\n            Self::AiModule(name) => write!(f, "<ai module {name}>"),\n            Self::AiFunction(module, name) => write!(f, "<ai function {module}.{name}>"),
             Self::Nil => write!(f, "nil"),
         }
     }
@@ -189,7 +190,8 @@ impl RuntimeErrorCode {
             Self::Json => "JSON_ERROR",
             Self::Network => "NETWORK_ERROR",
             Self::NetworkTimeout => "NETWORK_TIMEOUT",
-            Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",\n            Self::AiUnavailable => "AI_UNAVAILABLE",\n            Self::AiInvalidRequest => "AI_INVALID_REQUEST",\n            Self::AiProviderFailure => "AI_PROVIDER_FAILURE",
+            Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",
+            Self::AiUnavailable => "AI_UNAVAILABLE",\n            Self::AiInvalidRequest => "AI_INVALID_REQUEST",\n            Self::AiProviderFailure => "AI_PROVIDER_FAILURE",
         }
     }
 }
@@ -337,7 +339,8 @@ impl Interpreter {
             module_cache: Rc::new(RefCell::new(HashMap::new())),
             import_stack: Rc::new(RefCell::new(Vec::new())),
             device_registry: DeviceRegistry::system_default(),
-            module_registry: ModuleRegistry::new(),\n            ai_registry: AiRegistry::unsupported(),
+            module_registry: ModuleRegistry::new(),
+            ai_registry: AiRegistry::unsupported(),
             camera_frame: Arc::new(Mutex::new(None)),
         }
     }
