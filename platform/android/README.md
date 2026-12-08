@@ -9,9 +9,14 @@ Requirements:
 - Android SDK platform 35 and Android build tools
 - Gradle 8.11.1 (the CI workflow uses this version)\n- Android NDK 27.2.12479018\n- Rust stable and cargo-ndk
 
-From this directory:
+From the repository root:
 
 ~~~sh
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+cd compiler
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../platform/android/src/main/jniLibs build --release --lib
+cd ../platform/android
 gradle :mosh-android:assembleDebug
 ~~~
 
