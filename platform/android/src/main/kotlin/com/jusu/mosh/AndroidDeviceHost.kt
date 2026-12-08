@@ -52,8 +52,9 @@ class AndroidDeviceHost(context: Context) {
         appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
 
     fun wifiAvailable(): Boolean {
-        val network = connectivityManager?.activeNetwork ?: return false
-        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        val manager = connectivityManager ?: return false
+        val network = manager.activeNetwork ?: return false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return false
         return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
