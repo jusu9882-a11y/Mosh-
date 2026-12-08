@@ -7,6 +7,10 @@ import android.os.BatteryManager
 import android.os.Build
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.content.pm.PackageManager
+import android.nfc.NfcAdapter
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,6 +43,22 @@ class AndroidDeviceHost(context: Context) {
 
     fun sensorsAvailable(): Boolean =
         sensorManager?.getSensorList(Sensor.TYPE_ALL)?.isNotEmpty() == true
+
+    /** Reports Wi-Fi hardware and whether the active network uses Wi-Fi. */
+    fun wifiSupported(): Boolean =
+        appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
+
+    fun wifiAvailable(): Boolean {
+        val network = connectivityManager?.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    /** Reports NFC hardware and whether the adapter is enabled. */
+    fun nfcSupported(): Boolean =
+        appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC) && nfcAdapter != null
+
+    fun nfcAvailable(): Boolean = nfcAdapter?.isEnabled == true
 
     fun sensorList(): String {
         val sensors = sensorManager?.getSensorList(Sensor.TYPE_ALL).orEmpty()
