@@ -115,6 +115,7 @@ mod tests {
         let registry = ModuleRegistry::new();
         assert_eq!(registry.get("device").unwrap().implemented, true);
         assert_eq!(registry.get("std").unwrap().implemented, true);
+        assert!(registry.get("std").unwrap().modules.contains(&"stats"));
         assert_eq!(registry.get("web").unwrap().implemented, true);
         assert_eq!(registry.get("net").unwrap().implemented, true);
         assert_eq!(registry.get("ai").unwrap().implemented, true);
