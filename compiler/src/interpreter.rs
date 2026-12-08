@@ -101,6 +101,11 @@ impl PartialEq for Value {
             (Self::StdRoot, Self::StdRoot) => true,
             (Self::StdModule(a), Self::StdModule(b)) => a == b,
             (Self::StdFunction(am, an), Self::StdFunction(bm, bn)) => am == bm && an == bn,
+            (Self::NetRoot, Self::NetRoot) | (Self::WebRoot, Self::WebRoot) | (Self::AiRoot, Self::AiRoot) => true,
+            (Self::NetModule(a), Self::NetModule(b)) | (Self::WebModule(a), Self::WebModule(b)) | (Self::AiModule(a), Self::AiModule(b)) => a == b,
+            (Self::NetFunction(am, an), Self::NetFunction(bm, bn))
+            | (Self::WebFunction(am, an), Self::WebFunction(bm, bn))
+            | (Self::AiFunction(am, an), Self::AiFunction(bm, bn)) => am == bm && an == bn,
             (Self::Nil, Self::Nil) => true,
             _ => false,
         }
