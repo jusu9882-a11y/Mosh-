@@ -2147,6 +2147,63 @@ mod tests {
     }
 
     #[test]
+    fn dns_resolves_localhost_to_socket_addresses() {
+        let result = run("net.dns.resolve(\"localhost\", 80)\n").unwrap();
+        assert!(matches!(result, Value::List(addresses) if !addresses.borrow().is_empty()));
+    }
+
+    #[test]
+    fn tcp_request_sends_and_receives_over_a_real_loopback_socket() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            assert_eq!(request, b"ping");
+            stream.write_all(b"pong").unwrap();
+        });
+        let source = format!("net.tcp.request(\"{address}\", \"ping\", 2000)\n");
+        assert_eq!(run(&source).unwrap(), Value::String("pong".into()));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_get_parses_status_headers_and_body_from_loopback_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /health?ready=1 HTTP/1.1\r\n"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nhello").unwrap();
+        });
+        let source = format!("web.http.get(\"http://{address}/health?ready=1\", 2000)\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        let response = response.borrow();
+        assert_eq!(response.get("status"), Some(&Value::Integer(200)));
+        assert_eq!(response.get("body"), Some(&Value::String("hello".into())));
+        let Some(Value::Dict(headers)) = response.get("headers") else { panic!("expected response headers"); };
+        assert_eq!(headers.borrow().get("content-type"), Some(&Value::String("text/plain".into())));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_get_decodes_chunked_response_bodies() {
+        let response = parse_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").unwrap();
+        let Value::Dict(response) = response else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(response.borrow().get("body"), Some(&Value::String("hello".into())));
+    }
+
+    #[test]
+    fn http_get_rejects_https_until_a_tls_transport_is_available() {
+        let error = run("web.http.get(\"https://example.com\")\n").unwrap_err();
+        assert_eq!(error.code, "HTTP_TLS_UNAVAILABLE");
+    }
+
+    #[test]
     fn std_json_round_trips_nested_values_and_rejects_invalid_input() {
         assert_eq!(run("let x = std.json.decode(\"{\\\"name\\\":\\\"Mosh\\\",\\\"items\\\":[1,true,null]}\")\nx[\"items\"][1]\n").unwrap(), Value::Boolean(true));
         assert_eq!(run("std.json.encode({\"z\": 2, \"a\": [true, \"ok\"]})\n").unwrap(), Value::String("{\"a\":[true,\"ok\"],\"z\":2}".into()));
