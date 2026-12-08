@@ -818,6 +818,44 @@ mod tests {
         }
     }
 
+    struct SensorInventoryBackend;
+
+    impl DeviceBackend for SensorInventoryBackend {
+        fn platform(&self) -> Platform { Platform::Android }
+        fn capability(&self, module: &str) -> Capability {
+            if module == "device.sensors" {
+                Capability {
+                    module: module.into(), platform: Platform::Android, supported: true, available: true,
+                    permission: PermissionState::NotRequired,
+                    features: vec!["sensor_inventory".into()], limitations: Vec::new(),
+                }
+            } else {
+                Capability::unsupported(module, Platform::Android, "not provided by test backend")
+            }
+        }
+        fn permission_state(&self, _module: &str) -> Result<PermissionState, DeviceError> {
+            Ok(PermissionState::NotRequired)
+        }
+        fn request_permission(&self, _module: &str) -> Result<PermissionState, DeviceError> {
+            Ok(PermissionState::NotRequired)
+        }
+        fn read_sensors(&self) -> Result<Vec<SensorInfo>, DeviceError> {
+            Ok(vec![SensorInfo {
+                sensor_type: 1, name: "Accelerometer".into(), vendor: "Example".into(), version: 1,
+                max_range: 39.2, resolution: 0.01, power_ma: 0.2, wake_up: false,
+            }])
+        }
+    }
+
+    #[test]
+    fn device_registry_returns_sensor_inventory_from_host_backend() {
+        let registry = DeviceRegistry::new(Arc::new(SensorInventoryBackend));
+        let sensors = registry.read_sensors().unwrap();
+        assert_eq!(sensors.len(), 1);
+        assert_eq!(sensors[0].name, "Accelerometer");
+        assert_eq!(sensors[0].sensor_type, 1);
+    }
+
     #[test]
     fn unregistered_host_reports_unsupported_instead_of_fake_support() {
         let registry = DeviceRegistry::unsupported();
