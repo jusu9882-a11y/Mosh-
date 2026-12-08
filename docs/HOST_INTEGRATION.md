@@ -65,3 +65,49 @@ The C ABI currently uses the default backend; a C callback table for custom nati
 ## Security
 
 The interpreter is not a sandbox. Filesystem operations and imported modules run with the host process's operating-system privileges. Do not execute untrusted Mosh source in a privileged host process.
+
+
+## Host-provided AI backend
+
+The Rust API supports optional AI providers without bundling models, credentials, or network access. Implement moshc::AiBackend, then construct the interpreter with Interpreter::with_ai_backend(Arc::new(provider)).
+
+~~~rust
+use std::sync::Arc;
+use moshc::{AiBackend, AiError, AiGenerationRequest, AiGenerationResponse, Interpreter};
+
+struct MyProvider;
+
+impl AiBackend for MyProvider {
+    fn provider_name(&self) -> &str { "my-provider" }
+    fn is_available(&self) -> bool { true }
+
+    fn generate_text(
+        &self,
+        request: &AiGenerationRequest,
+    ) -> Result<AiGenerationResponse, AiError> {
+        // Call your selected local or remote model here.
+        // Keep credentials in the host; never place them in Mosh source.
+        let generated = format!("Provider received: {}", request.prompt);
+        Ok(AiGenerationResponse {
+            text: generated,
+            provider: self.provider_name().into(),
+            model: request.model.clone().unwrap_or_else(|| "default".into()),
+            input_tokens: None,
+            output_tokens: None,
+            finish_reason: Some("stop".into()),
+        })
+    }
+}
+
+let mut interpreter = Interpreter::with_ai_backend(Arc::new(MyProvider));
+~~~
+
+Override models() to report available model identifiers. Override supports_embeddings() and create_embedding() only when the provider genuinely implements embeddings. The runtime validates prompts, generation limits, temperatures, response sizes, provider metadata, and embedding vectors. Providers must return typed AiError values for unavailable services, invalid requests, and provider failures.
+
+Mosh exposes these source-level calls:
+
+- ai.text.is_available(), ai.text.provider(), ai.text.models()
+- ai.text.generate(prompt, options?), with optional model, max_tokens, and temperature
+- ai.embeddings.is_available(), ai.embeddings.create(text, model?)
+
+The default interpreter has no AI provider configured. The C ABI and Android JNI host do not yet provide AI backend injection; this Rust trait is the current supported integration surface.
