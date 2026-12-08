@@ -102,7 +102,7 @@ cargo run --bin mosh
 
 On Android hosts, `device.sensors.is_supported()` and `device.sensors.is_available()` report SensorManager availability. `device.sensors.list()` returns the actual sensor inventory with type, name, vendor, version, maximum range, resolution, power, and wake-up metadata. This is an inventory API, not a live sensor stream; sampling and event subscriptions are not implemented yet. Other platforms report unsupported unless their native adapter supplies the sensor inventory.
 
-~~~mosh
+Android also exposes `device.wifi.is_supported()` / `is_available()` for Wi-Fi hardware and active Wi-Fi transport, and `device.nfc.is_supported()` / `is_available()` for NFC hardware and enabled state. These are status APIs only: Wi-Fi scanning/connection and NFC tag reading/emulation are not implemented.\n\n~~~mosh
 let sensors = device.sensors.list()
 for sensor in sensors:
     print(sensor["name"], sensor["vendor"], sensor["type"])
