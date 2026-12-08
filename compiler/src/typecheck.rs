@@ -1381,6 +1381,7 @@ mod tests {
     fn namespaced_standard_library_calls_are_type_checked_as_builtins() {
         assert!(checked("let title = std.strings.trim(\"  mosh  \")\nprint(std.strings.upper(title))\n").is_ok());
         assert!(checked("let numbers = std.collections.range(1, 5)\nstd.collections.push(numbers, 5)\nprint(std.collections.sum(numbers))\n").is_ok());
+        assert!(checked("print(std.stats.mean([1, 2, 3]))\nprint(std.stats.standard_deviation((1, 2, 3)))\n").is_ok());
         assert!(checked("print(std.math.pow(2, 8))\nprint(std.math.sqrt(81))\n").is_ok());
         assert!(checked("std.math.sqrt(\"not a number\")\n").is_err());
     }
