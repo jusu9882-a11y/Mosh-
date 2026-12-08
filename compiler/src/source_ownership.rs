@@ -257,6 +257,12 @@ fn parameter_origin_index(
     }
 }
 
+fn is_network_call(expression: &Expr) -> bool {
+    let Expr::Member { object, .. } = expression else { return false; };
+    let Expr::Member { object: root, .. } = object.as_ref() else { return false; };
+    matches!(root.as_ref(), Expr::Identifier { name, .. } if name == "net" || name == "web")
+}
+
 fn std_module_builtin_call(expression: &Expr) -> Option<&str> {
     let Expr::Member { object, name: function, .. } = expression else { return None; };
     let Expr::Member { object: root, name: module, .. } = object.as_ref() else { return None; };
@@ -454,7 +460,8 @@ impl Analyzer {
             Expr::Call { callee, arguments, span, .. } => {
                 self.read_expression(callee);
                 let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name))
-                    || std_module_builtin_call(callee).is_some();
+                    || std_module_builtin_call(callee).is_some()
+                    || is_network_call(callee);
                 let mut active_borrows = Vec::new();
                 let mut active_origins: Vec<(ReferenceOrigin, Span)> = Vec::new();
                 let mutating_collection_builtin = matches!(
