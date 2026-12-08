@@ -166,6 +166,9 @@ pub enum RuntimeErrorCode {
     MathDivisionByZero,
     MathOverflow,
     Json,
+    Network,
+    NetworkTimeout,
+    HttpTlsUnavailable,
 }
 
 impl RuntimeErrorCode {
@@ -174,7 +177,10 @@ impl RuntimeErrorCode {
             Self::Runtime => "RUNTIME_ERROR",
             Self::MathDivisionByZero => "MATH_DIVISION_BY_ZERO",
             Self::MathOverflow => "MATH_OVERFLOW",
-            Self::Json => "JSON_ERROR",\n            Self::Network => "NETWORK_ERROR",\n            Self::NetworkTimeout => "NETWORK_TIMEOUT",\n            Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",
+            Self::Json => "JSON_ERROR",
+            Self::Network => "NETWORK_ERROR",
+            Self::NetworkTimeout => "NETWORK_TIMEOUT",
+            Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",
         }
     }
 }
