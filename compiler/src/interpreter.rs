@@ -1,3 +1,4 @@
+use crate::ai::{AiBackend, AiError, AiGenerationRequest, AiRegistry};
 use crate::device::{DeviceRegistry, PermissionState};
 use crate::device_stream::LumaFrame;
 use std::sync::{Arc, Mutex};
@@ -40,6 +41,9 @@ pub enum Value {
     WebRoot,
     WebModule(String),
     WebFunction(String, String),
+    AiRoot,
+    AiModule(String),
+    AiFunction(String, String),
     Nil,
 }
 
@@ -149,7 +153,7 @@ impl fmt::Display for Value {
             Self::NetFunction(module, name) => write!(f, "<net function {module}.{name}>"),
             Self::WebRoot => write!(f, "<web namespace>"),
             Self::WebModule(name) => write!(f, "<web module {name}>"),
-            Self::WebFunction(module, name) => write!(f, "<web function {module}.{name}>"),
+            Self::WebFunction(module, name) => write!(f, "<web function {module}.{name}>"),\n            Self::AiRoot => write!(f, "<ai namespace>"),\n            Self::AiModule(name) => write!(f, "<ai module {name}>"),\n            Self::AiFunction(module, name) => write!(f, "<ai function {module}.{name}>"),
             Self::Nil => write!(f, "nil"),
         }
     }
@@ -180,7 +184,7 @@ impl RuntimeErrorCode {
             Self::Json => "JSON_ERROR",
             Self::Network => "NETWORK_ERROR",
             Self::NetworkTimeout => "NETWORK_TIMEOUT",
-            Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",
+            Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",\n            Self::AiUnavailable => "AI_UNAVAILABLE",\n            Self::AiInvalidRequest => "AI_INVALID_REQUEST",\n            Self::AiProviderFailure => "AI_PROVIDER_FAILURE",
         }
     }
 }
@@ -270,9 +274,9 @@ fn runtime_type_name(value: &Value) -> &'static str {
         Value::Reference(_, _) => "Reference",
         Value::Nil => "Unit",
         Value::Module(_) => "Module",
-        Value::FunctionRef(_, _) | Value::DeviceFunction(_, _) | Value::StdFunction(_, _) | Value::NetFunction(_, _) | Value::WebFunction(_, _) => "Function",
-        Value::DeviceRoot | Value::StdRoot | Value::NetRoot | Value::WebRoot => "Namespace",
-        Value::DeviceModule(_) | Value::StdModule(_) | Value::NetModule(_) | Value::WebModule(_) => "Module",
+        Value::FunctionRef(_, _) | Value::DeviceFunction(_, _) | Value::StdFunction(_, _) | Value::NetFunction(_, _) | Value::WebFunction(_, _) | Value::AiFunction(_, _) => "Function",
+        Value::DeviceRoot | Value::StdRoot | Value::NetRoot | Value::WebRoot | Value::AiRoot => "Namespace",
+        Value::DeviceModule(_) | Value::StdModule(_) | Value::NetModule(_) | Value::WebModule(_) | Value::AiModule(_) => "Module",
     }
 }
 
@@ -328,7 +332,7 @@ impl Interpreter {
             module_cache: Rc::new(RefCell::new(HashMap::new())),
             import_stack: Rc::new(RefCell::new(Vec::new())),
             device_registry: DeviceRegistry::system_default(),
-            module_registry: ModuleRegistry::new(),
+            module_registry: ModuleRegistry::new(),\n            ai_registry: AiRegistry::unsupported(),
             camera_frame: Arc::new(Mutex::new(None)),
         }
     }
@@ -339,8 +343,14 @@ impl Interpreter {
         interpreter
     }
 
-    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, camera_frame }
+    pub fn with_ai_backend(backend: std::sync::Arc<dyn AiBackend>) -> Self {
+        let mut interpreter = Self::new();
+        interpreter.ai_registry = AiRegistry::new(backend);
+        interpreter
+    }
+
+    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>) -> Self {
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame }
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
@@ -399,7 +409,7 @@ impl Interpreter {
             &format!("{}: {error}", canonical.display()), span))?;
         self.import_stack.borrow_mut().push(canonical.clone());
         let module = Rc::new(RefCell::new(Interpreter::with_module_state(
-            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.camera_frame.clone())));
+            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.ai_registry.clone(), self.camera_frame.clone())));
         let execution = module.borrow_mut().execute(&program);
         self.import_stack.borrow_mut().pop();
         execution.map_err(|error| self.error(
@@ -785,7 +795,7 @@ impl Interpreter {
                 for scope in self.scopes.iter().rev() {
                     if let Some(binding) = scope.get(name) { return Ok(binding.value.borrow().clone()); }
                 }
-                if name == "device" { Ok(Value::DeviceRoot) } else if name == "std" { Ok(Value::StdRoot) } else if name == "net" { Ok(Value::NetRoot) } else if name == "web" { Ok(Value::WebRoot) } else { Err(self.error(&format!("undefined variable '{name}'"), *span)) }
+                if name == "device" { Ok(Value::DeviceRoot) } else if name == "std" { Ok(Value::StdRoot) } else if name == "net" { Ok(Value::NetRoot) } else if name == "web" { Ok(Value::WebRoot) } else if name == "ai" { Ok(Value::AiRoot) } else { Err(self.error(&format!("undefined variable '{name}'"), *span)) }
             }
             Expr::Unary { operator, operand, span } => {
                 let value = self.eval(operand)?;
@@ -830,6 +840,10 @@ impl Interpreter {
                             let values = Self::plain_call_values(args, *span, self)?;
                             self.call_web(&module, &name, values, *span)
                         },
+                        Value::AiFunction(module, name) => {
+                            let values = Self::plain_call_values(args, *span, self)?;
+                            self.call_ai(&module, &name, values, *span)
+                        },
                         _ => Err(self.error("expression is not callable", *span)),
                     }
                 }
@@ -869,6 +883,17 @@ impl Interpreter {
                         };
                         if allowed.contains(&name.as_str()) { Ok(Value::WebFunction(module, name.clone())) }
                         else { Err(self.error(&format!("web.{module} has no function '{name}'"), *span)) }
+                    }
+                    Value::AiRoot if name == "text" || name == "embeddings" => Ok(Value::AiModule(name.clone())),
+                    Value::AiRoot => Err(self.error(&format!("ai has no module '{name}'"), *span)),
+                    Value::AiModule(module) => {
+                        let allowed: &[&str] = match module.as_str() {
+                            "text" => &["generate", "is_available", "provider", "models"],
+                            "embeddings" => &["create", "is_available"],
+                            _ => &[],
+                        };
+                        if allowed.contains(&name.as_str()) { Ok(Value::AiFunction(module, name.clone())) }
+                        else { Err(self.error(&format!("ai.{module} has no function '{name}'"), *span)) }
                     }
                     Value::StdModule(module) => {
                         let allowed: &[&str] = match module.as_str() {
@@ -1224,7 +1249,7 @@ impl Interpreter {
                     Value::FunctionRef(_, _) => "function", Value::DeviceRoot => "device_namespace",
                     Value::DeviceModule(_) => "device_module", Value::DeviceFunction(_, _) => "function", Value::StdRoot => "module_namespace", Value::StdModule(_) => "module", Value::StdFunction(_, _) => "function",
                     Value::NetRoot | Value::WebRoot => "module_namespace", Value::NetModule(_) | Value::WebModule(_) => "module",
-                    Value::NetFunction(_, _) | Value::WebFunction(_, _) => "function", Value::Nil => "nil",
+                    Value::NetFunction(_, _) | Value::WebFunction(_, _) | Value::AiFunction(_, _) => "function", Value::AiRoot => "module_namespace", Value::AiModule(_) => "module", Value::Nil => "nil",
                 };
                 Ok(Value::String(kind.to_owned()))
             }
@@ -1663,7 +1688,7 @@ impl Interpreter {
             Value::Dict(v) => !v.borrow().is_empty(),
             Value::Tuple(v) => !v.is_empty(),
             Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| self.truthy(&cell.borrow())),
-            Value::Module(_) | Value::FunctionRef(_, _) | Value::DeviceRoot | Value::DeviceModule(_) | Value::DeviceFunction(_, _) | Value::StdRoot | Value::StdModule(_) | Value::StdFunction(_, _) | Value::NetRoot | Value::NetModule(_) | Value::NetFunction(_, _) | Value::WebRoot | Value::WebModule(_) | Value::WebFunction(_, _) => true,
+            Value::Module(_) | Value::FunctionRef(_, _) | Value::DeviceRoot | Value::DeviceModule(_) | Value::DeviceFunction(_, _) | Value::StdRoot | Value::StdModule(_) | Value::StdFunction(_, _) | Value::NetRoot | Value::NetModule(_) | Value::NetFunction(_, _) | Value::WebRoot | Value::WebModule(_) | Value::WebFunction(_, _) | Value::AiRoot | Value::AiModule(_) | Value::AiFunction(_, _) => true,
             Value::Nil => false,
         }
     }
