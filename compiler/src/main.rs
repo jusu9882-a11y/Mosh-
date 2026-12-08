@@ -14,13 +14,15 @@ fn print_help() {
     println!("    mosh [repl]");
     println!("    mosh run <source.mosh>");
     println!("    mosh check <source.mosh>");
+    println!("    mosh test <test.mosh>");
     println!("    mosh lex <source.mosh>");
     println!("    mosh parse <source.mosh>");
     println!("    mosh --version");
     println!();
     println!("Mosh runs source files directly in its interpreter.");
     println!("No native compiler or executable-generation command is provided.");
-    println!("The check command runs the current semantic and type diagnostics.");
+    println!("The check command runs semantic and type diagnostics.");
+    println!("The test command runs a Mosh test file; use assert() for checks.");
 }
 
 fn read_source(path: &str) -> Result<String, ExitCode> {
@@ -70,6 +72,14 @@ fn run_file(path: &str) -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => { eprintln!("mosh: {path}: runtime error: {error}"); ExitCode::from(1) }
     }
+}
+
+fn run_test_file(path: &str) -> ExitCode {
+    let result = run_file(path);
+    if result == ExitCode::SUCCESS {
+        println!("test result: PASS ({path})");
+    }
+    result
 }
 
 fn run_repl() -> ExitCode {
@@ -187,6 +197,10 @@ fn main() -> ExitCode {
         Some("check") => match args.next() {
             Some(path) => run_checker(&path),
             None => { eprintln!("mosh: 'check' requires a source file"); ExitCode::from(2) }
+        },
+        Some("test") => match args.next() {
+            Some(path) => run_test_file(&path),
+            None => { eprintln!("mosh: 'test' requires a .mosh test file"); ExitCode::from(2) }
         },
         Some(other) => {
             eprintln!("mosh: unsupported command or argument: {other}");
