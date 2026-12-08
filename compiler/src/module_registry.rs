@@ -117,6 +117,7 @@ mod tests {
         assert_eq!(registry.get("std").unwrap().implemented, true);
         assert_eq!(registry.get("web").unwrap().implemented, true);
         assert_eq!(registry.get("net").unwrap().implemented, true);
+        assert!(registry.get("device").unwrap().modules.contains(&"sensors"));
         assert!(registry.get("not_a_namespace").is_none());
     }
 }
