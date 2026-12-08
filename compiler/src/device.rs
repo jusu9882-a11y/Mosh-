@@ -162,6 +162,10 @@ pub trait DeviceBackend: Send + Sync {
     fn read_storage_volumes(&self) -> Result<Vec<StorageVolume>, DeviceError> {
         Err(DeviceError::unsupported("device.storage", "volumes"))
     }
+
+    fn read_sensors(&self) -> Result<Vec<SensorInfo>, DeviceError> {
+        Err(DeviceError::unsupported("device.sensors", "list"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +192,19 @@ pub struct CpuReading {
     pub architecture: String,
     pub logical_cores: usize,
     pub frequency_mhz: Option<f64>,
+}
+
+/// Hardware sensor inventory returned by a native platform adapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensorInfo {
+    pub sensor_type: i32,
+    pub name: String,
+    pub vendor: String,
+    pub version: i32,
+    pub max_range: f64,
+    pub resolution: f64,
+    pub power_ma: f64,
+    pub wake_up: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -540,6 +557,17 @@ impl DeviceRegistry {
             return Err(DeviceError::new(DeviceErrorCode::NotAvailable, "device.storage", "volumes", "no mounted storage volumes were reported", true));
         }
         self.backend.read_storage_volumes()
+    }
+
+    pub fn read_sensors(&self) -> Result<Vec<SensorInfo>, DeviceError> {
+        let capability = self.backend.capability("device.sensors");
+        if !capability.supported {
+            return Err(DeviceError::unsupported("device.sensors", "list"));
+        }
+        if !capability.available {
+            return Err(DeviceError::new(DeviceErrorCode::NotAvailable, "device.sensors", "list", "no hardware sensors are available", false));
+        }
+        self.backend.read_sensors()
     }
 
     pub fn read_memory(&self) -> Result<MemoryReading, DeviceError> {
