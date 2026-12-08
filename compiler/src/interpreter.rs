@@ -1664,6 +1664,111 @@ impl Interpreter {
         RuntimeError { message: message.to_owned(), code: code.as_str().to_owned(), span }
     }
 
+    fn call_net(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+        match (module, name) {
+            ("dns", "resolve") => {
+                if args.len() != 2 { return Err(self.error("net.dns.resolve() expects a host string and port integer", span)); }
+                let Value::String(host) = &args[0] else { return Err(self.error("net.dns.resolve() host must be a string", span)); };
+                let Value::Integer(port) = args[1] else { return Err(self.error("net.dns.resolve() port must be an integer", span)); };
+                if host.is_empty() || !(1..=65535).contains(&port) {
+                    return Err(self.error("net.dns.resolve() requires a non-empty host and port between 1 and 65535", span));
+                }
+                let addresses = (host.as_str(), port as u16).to_socket_addrs()
+                    .map_err(|error| self.error_with_code(RuntimeErrorCode::Network, &format!("DNS resolution failed for '{host}': {error}"), span))?;
+                let mut values = addresses.map(|address| address.to_string()).collect::<Vec<_>>();
+                values.sort();
+                values.dedup();
+                if values.is_empty() {
+                    return Err(self.error_with_code(RuntimeErrorCode::Network, &format!("DNS resolution returned no addresses for '{host}'"), span));
+                }
+                Ok(Value::List(Rc::new(RefCell::new(values.into_iter().map(Value::String).collect()))))
+            }
+            ("tcp", "request") => {
+                if args.len() != 3 { return Err(self.error("net.tcp.request() expects address, request text, and timeout milliseconds", span)); }
+                let Value::String(address) = &args[0] else { return Err(self.error("net.tcp.request() address must be a string", span)); };
+                let Value::String(request) = &args[1] else { return Err(self.error("net.tcp.request() request must be a string", span)); };
+                let Value::Integer(timeout_ms) = args[2] else { return Err(self.error("net.tcp.request() timeout must be an integer", span)); };
+                if address.is_empty() || !(1..=60_000).contains(&timeout_ms) {
+                    return Err(self.error("net.tcp.request() requires a non-empty address and timeout between 1 and 60000 milliseconds", span));
+                }
+                let timeout = Duration::from_millis(timeout_ms as u64);
+                let addresses = address.to_socket_addrs().map_err(|error| {
+                    self.error_with_code(RuntimeErrorCode::Network, &format!("cannot resolve TCP address '{address}': {error}"), span)
+                })?.collect::<Vec<_>>();
+                if addresses.is_empty() {
+                    return Err(self.error_with_code(RuntimeErrorCode::Network, &format!("TCP address '{address}' resolved to no endpoints"), span));
+                }
+                let mut last_error = None;
+                for endpoint in addresses {
+                    let mut stream = match TcpStream::connect_timeout(&endpoint, timeout) {
+                        Ok(stream) => stream,
+                        Err(error) => { last_error = Some(error); continue; }
+                    };
+                    stream.set_read_timeout(Some(timeout)).map_err(|error| self.error_with_code(RuntimeErrorCode::Network, &format!("cannot set TCP read timeout: {error}"), span))?;
+                    stream.set_write_timeout(Some(timeout)).map_err(|error| self.error_with_code(RuntimeErrorCode::Network, &format!("cannot set TCP write timeout: {error}"), span))?;
+                    stream.set_nodelay(true).ok();
+                    stream.write_all(request.as_bytes()).map_err(|error| {
+                        let code = if error.kind() == io::ErrorKind::TimedOut { RuntimeErrorCode::NetworkTimeout } else { RuntimeErrorCode::Network };
+                        self.error_with_code(code, &format!("TCP request write failed: {error}"), span)
+                    })?;
+                    stream.shutdown(std::net::Shutdown::Write).map_err(|error| self.error_with_code(RuntimeErrorCode::Network, &format!("TCP request shutdown failed: {error}"), span))?;
+                    const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+                    let mut response = Vec::new();
+                    stream.take(MAX_RESPONSE_BYTES + 1).read_to_end(&mut response).map_err(|error| {
+                        let code = if error.kind() == io::ErrorKind::TimedOut || error.kind() == io::ErrorKind::WouldBlock {
+                            RuntimeErrorCode::NetworkTimeout
+                        } else { RuntimeErrorCode::Network };
+                        self.error_with_code(code, &format!("TCP response read failed: {error}"), span)
+                    })?;
+                    if response.len() as u64 > MAX_RESPONSE_BYTES {
+                        return Err(self.error_with_code(RuntimeErrorCode::Network, "TCP response exceeds the 8 MiB safety limit", span));
+                    }
+                    return String::from_utf8(response).map(Value::String).map_err(|error| {
+                        self.error_with_code(RuntimeErrorCode::Network, &format!("TCP response is not valid UTF-8: {error}"), span)
+                    });
+                }
+                let error = last_error.map(|error| error.to_string()).unwrap_or_else(|| "no connection endpoint succeeded".into());
+                let code = if last_error.is_some_and(|error| error.kind() == io::ErrorKind::TimedOut) {
+                    RuntimeErrorCode::NetworkTimeout
+                } else { RuntimeErrorCode::Network };
+                Err(self.error_with_code(code, &format!("TCP connection to '{address}' failed: {error}"), span))
+            }
+            _ => Err(self.error(&format!("unknown network function net.{module}.{name}"), span)),
+        }
+    }
+
+    fn call_web(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+        match (module, name) {
+            ("http", "get") => {
+                if !(1..=2).contains(&args.len()) { return Err(self.error("web.http.get() expects a URL and optional timeout milliseconds", span)); }
+                let Value::String(url) = &args[0] else { return Err(self.error("web.http.get() URL must be a string", span)); };
+                let timeout_ms = match args.get(1) {
+                    None => 10_000,
+                    Some(Value::Integer(value)) => *value,
+                    Some(_) => return Err(self.error("web.http.get() timeout must be an integer", span)),
+                };
+                if !(1..=60_000).contains(&timeout_ms) {
+                    return Err(self.error("web.http.get() timeout must be between 1 and 60000 milliseconds", span));
+                }
+                let (host, port, host_header, target) = parse_http_url(url).map_err(|message| {
+                    let code = if message.contains("HTTPS") { RuntimeErrorCode::HttpTlsUnavailable } else { RuntimeErrorCode::Network };
+                    self.error_with_code(code, &message, span)
+                })?;
+                let request = format!(
+                    "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                );
+                let response = self.call_net("tcp", "request", vec![
+                    Value::String(format!("{host}:{port}")),
+                    Value::String(request),
+                    Value::Integer(timeout_ms),
+                ], span)?;
+                let Value::String(response) = response else { return Err(self.error("HTTP transport returned a non-text response", span)); };
+                parse_http_response(&response).map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))
+            }
+            _ => Err(self.error(&format!("unknown web function web.{module}.{name}"), span)),
+        }
+    }
+
     fn call_std(&mut self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match module {
             // Namespaced modules reuse the same tested implementations as the
@@ -1794,6 +1899,108 @@ impl Interpreter {
     }
 }
 
+
+fn parse_http_url(url: &str) -> Result<(String, u16, String, String), String> {
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        if url.starts_with("https://") {
+            "HTTPS is not available in this build; web.http.get() currently supports plain HTTP only".to_owned()
+        } else {
+            "web.http.get() requires an http:// URL".to_owned()
+        }
+    })?;
+    let authority_end = rest.find(|character| character == '/' || character == '?' || character == '#').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\r') || authority.contains('\n') {
+        return Err("HTTP URL contains an invalid authority".into());
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let close = authority.find(']').ok_or("HTTP URL has an unterminated IPv6 host")?;
+        let host = &authority[..=close];
+        let suffix = &authority[close + 1..];
+        let port = if suffix.is_empty() { 80 } else {
+            suffix.strip_prefix(':').ok_or("HTTP URL has an invalid IPv6 port")?
+                .parse::<u16>().map_err(|_| "HTTP URL port is invalid")?
+        };
+        (host.to_owned(), port)
+    } else if let Some((host, raw_port)) = authority.rsplit_once(':') {
+        if raw_port.is_empty() || !raw_port.chars().all(|character| character.is_ascii_digit()) {
+            return Err("HTTP URL port is invalid".into());
+        }
+        (host.to_owned(), raw_port.parse::<u16>().map_err(|_| "HTTP URL port is invalid")?)
+    } else {
+        (authority.to_owned(), 80)
+    };
+    if host.is_empty() || port == 0 {
+        return Err("HTTP URL requires a host and a port between 1 and 65535".into());
+    }
+    let suffix = &rest[authority_end..];
+    let suffix = suffix.split('#').next().unwrap_or("");
+    let target = if suffix.is_empty() { "/".to_owned() }
+        else if suffix.starts_with('?') { format!("/{suffix}") }
+        else { suffix.to_owned() };
+    if target.contains('\r') || target.contains('\n') {
+        return Err("HTTP request target contains invalid line breaks".into());
+    }
+    let host_header = if port == 80 { host.clone() } else { format!("{host}:{port}") };
+    Ok((host, port, host_header, target))
+}
+
+fn decode_chunked_body(body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let line_end = body[cursor..].windows(2).position(|window| window == b"\r\n")
+            .ok_or("malformed chunked HTTP body: missing chunk-size line ending")? + cursor;
+        let size_text = std::str::from_utf8(&body[cursor..line_end]).map_err(|_| "malformed chunk size")?;
+        let size_text = size_text.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| "malformed chunk size")?;
+        cursor = line_end + 2;
+        if size == 0 { return Ok(output); }
+        let end = cursor.checked_add(size).ok_or("chunked HTTP body size overflow")?;
+        if end + 2 > body.len() || &body[end..end + 2] != b"\r\n" {
+            return Err("truncated chunked HTTP body".into());
+        }
+        output.extend_from_slice(&body[cursor..end]);
+        if output.len() > 8 * 1024 * 1024 { return Err("HTTP body exceeds the 8 MiB safety limit".into()); }
+        cursor = end + 2;
+    }
+}
+
+fn parse_http_response(response: &str) -> Result<Value, String> {
+    let (head, raw_body) = response.split_once("\r\n\r\n")
+        .or_else(|| response.split_once("\n\n"))
+        .ok_or("malformed HTTP response: missing header terminator")?;
+    let mut lines = head.lines();
+    let status_line = lines.next().ok_or("malformed HTTP response: missing status line")?;
+    let mut status_parts = status_line.split_whitespace();
+    let version = status_parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/1.") { return Err("unsupported HTTP response version".into()); }
+    let status = status_parts.next().ok_or("malformed HTTP response: missing status code")?
+        .parse::<i64>().map_err(|_| "malformed HTTP response status code")?;
+    if !(100..=599).contains(&status) { return Err("HTTP response status code is out of range".into()); }
+    let mut headers = HashMap::new();
+    for line in lines {
+        let (name, value) = line.split_once(':').ok_or("malformed HTTP response header")?;
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty() { return Err("malformed HTTP response header name".into()); }
+        headers.insert(name, Value::String(value.trim().to_owned()));
+    }
+    let mut body = raw_body.as_bytes().to_vec();
+    if headers.get("transfer-encoding").is_some_and(|value| matches!(value, Value::String(text) if text.to_ascii_lowercase().contains("chunked"))) {
+        body = decode_chunked_body(&body)?;
+    } else if let Some(Value::String(length)) = headers.get("content-length") {
+        let length = length.parse::<usize>().map_err(|_| "invalid HTTP Content-Length header")?;
+        if length > 8 * 1024 * 1024 { return Err("HTTP body exceeds the 8 MiB safety limit".into()); }
+        if body.len() < length { return Err("truncated HTTP response body".into()); }
+        body.truncate(length);
+    }
+    let body = String::from_utf8(body).map_err(|_| "HTTP response body is not valid UTF-8")?;
+    let mut result = HashMap::new();
+    result.insert("status".into(), Value::Integer(status));
+    result.insert("headers".into(), Value::Dict(Rc::new(RefCell::new(headers))));
+    result.insert("body".into(), Value::String(body));
+    Ok(Value::Dict(Rc::new(RefCell::new(result))))
+}
 
 fn value_to_json(value: &Value, depth: usize) -> Result<serde_json::Value, String> {
     use serde_json::Value as J;
