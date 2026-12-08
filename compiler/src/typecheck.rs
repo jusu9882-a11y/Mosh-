@@ -1117,6 +1117,9 @@ impl Checker {
                 } else if is_import_member_expression(callee, &self.import_aliases) {
                     for argument in arguments { self.expression(argument); }
                     Type::Unknown
+                } else if is_network_expression(callee) {
+                    for argument in arguments { self.expression(argument); }
+                    Type::Unknown
                 } else if is_device_expression(callee) {
                     if !arguments.is_empty() {
                         self.error("device namespace methods do not accept arguments", *span);
@@ -1139,7 +1142,7 @@ impl Checker {
             }
             Expr::Member { object, span, .. } => {
                 self.expression(object);
-                if is_device_expression(object) || is_import_alias_expression(object, &self.import_aliases) {
+                if is_device_expression(object) || is_network_expression(object) || is_import_alias_expression(object, &self.import_aliases) {
                     Type::Unknown
                 } else {
                     self.error("member access requires compound types, which are not in the initial type checker", *span);
@@ -1300,6 +1303,14 @@ fn std_module_builtin_call(expression: &Expr) -> Option<&str> {
         _ => false,
     };
     allowed.then_some(function.as_str())
+}
+
+fn is_network_expression(expression: &Expr) -> bool {
+    match expression {
+        Expr::Identifier { name, .. } => name == "net" || name == "web",
+        Expr::Member { object, .. } => is_network_expression(object),
+        _ => false,
+    }
 }
 
 fn is_device_expression(expression: &Expr) -> bool {
