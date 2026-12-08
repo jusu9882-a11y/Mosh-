@@ -1121,9 +1121,9 @@ impl Checker {
                     for argument in arguments { self.expression(argument); }
                     Type::Unknown
                 } else if is_device_expression(callee) {
-                    if !arguments.is_empty() {
-                        self.error("device namespace methods do not accept arguments", *span);
-                    }
+                    // Device adapter signatures are runtime/platform dependent.
+                    // Validate argument expressions here; the selected host adapter
+                    // performs operation-specific arity and value validation.
                     for argument in arguments {
                         self.expression(argument);
                     }
@@ -1350,6 +1350,12 @@ mod tests {
         let program = parse(&tokens).expect("source should parse");
         crate::semantic::analyze(&program).expect("source should pass name resolution");
         check(&program)
+    }
+
+    #[test]
+    fn device_namespace_calls_allow_host_validated_arguments() {
+        assert!(checked("device.camera.pixel(1, 1)\\n").is_ok());
+        assert!(checked("device.battery.is_supported()\\n").is_ok());
     }
 
     #[test]
