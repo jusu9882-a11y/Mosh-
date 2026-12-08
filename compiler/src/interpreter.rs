@@ -1727,6 +1727,96 @@ impl Interpreter {
         RuntimeError { message: message.to_owned(), code: code.as_str().to_owned(), span }
     }
 
+    fn map_ai_error(&self, error: AiError, span: Span) -> RuntimeError {
+        let code = match error.code.as_str() {
+            "AI_UNAVAILABLE" => RuntimeErrorCode::AiUnavailable,
+            "AI_INVALID_REQUEST" => RuntimeErrorCode::AiInvalidRequest,
+            _ => RuntimeErrorCode::AiProviderFailure,
+        };
+        self.error_with_code(code, &error.message, span)
+    }
+
+    fn call_ai(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+        let capability = self.ai_registry.capability();
+        match (module, name) {
+            ("text", "is_available") => {
+                if !args.is_empty() { return Err(self.error("ai.text.is_available() expects no arguments", span)); }
+                Ok(Value::Boolean(capability.available))
+            }
+            ("text", "provider") => {
+                if !args.is_empty() { return Err(self.error("ai.text.provider() expects no arguments", span)); }
+                Ok(Value::String(capability.provider))
+            }
+            ("text", "models") => {
+                if !args.is_empty() { return Err(self.error("ai.text.models() expects no arguments", span)); }
+                Ok(Value::List(Rc::new(RefCell::new(capability.models.into_iter().map(Value::String).collect()))))
+            }
+            ("text", "generate") => {
+                if !(1..=2).contains(&args.len()) {
+                    return Err(self.error("ai.text.generate(prompt, options={}) expects a prompt and optional options dictionary", span));
+                }
+                let Value::String(prompt) = &args[0] else {
+                    return Err(self.error("ai.text.generate() prompt must be a string", span));
+                };
+                let mut model = None;
+                let mut max_tokens = None;
+                let mut temperature = None;
+                if let Some(options) = args.get(1) {
+                    let Value::Dict(options) = options else {
+                        return Err(self.error("ai.text.generate() options must be a dictionary", span));
+                    };
+                    for (key, value) in options.borrow().iter() {
+                        match (key.as_str(), value) {
+                            ("model", Value::String(value)) => model = Some(value.clone()),
+                            ("max_tokens", Value::Integer(value)) => {
+                                max_tokens = Some(u32::try_from(*value).map_err(|_| self.error_with_code(
+                                    RuntimeErrorCode::AiInvalidRequest, "max_tokens must be a positive 32-bit integer", span
+                                ))?);
+                            }
+                            ("temperature", Value::Float(value)) => temperature = Some(*value),
+                            ("temperature", Value::Integer(value)) => temperature = Some(*value as f64),
+                            ("model" | "max_tokens" | "temperature", _) => {
+                                return Err(self.error_with_code(RuntimeErrorCode::AiInvalidRequest, &format!("invalid value for AI option '{key}'"), span));
+                            }
+                            _ => return Err(self.error_with_code(RuntimeErrorCode::AiInvalidRequest, &format!("unknown AI option '{key}'"), span)),
+                        }
+                    }
+                }
+                let request = AiGenerationRequest { prompt: prompt.clone(), model, max_tokens, temperature };
+                let response = self.ai_registry.generate_text(&request).map_err(|error| self.map_ai_error(error, span))?;
+                let mut fields = HashMap::new();
+                fields.insert("text".into(), Value::String(response.text));
+                fields.insert("provider".into(), Value::String(response.provider));
+                fields.insert("model".into(), Value::String(response.model));
+                fields.insert("input_tokens".into(), response.input_tokens.map(|value| Value::Integer(value as i64)).unwrap_or(Value::Nil));
+                fields.insert("output_tokens".into(), response.output_tokens.map(|value| Value::Integer(value as i64)).unwrap_or(Value::Nil));
+                fields.insert("finish_reason".into(), response.finish_reason.map(Value::String).unwrap_or(Value::Nil));
+                Ok(Value::Dict(Rc::new(RefCell::new(fields))))
+            }
+            ("embeddings", "is_available") => {
+                if !args.is_empty() { return Err(self.error("ai.embeddings.is_available() expects no arguments", span)); }
+                Ok(Value::Boolean(capability.available && capability.supports_embeddings))
+            }
+            ("embeddings", "create") => {
+                if !(1..=2).contains(&args.len()) {
+                    return Err(self.error("ai.embeddings.create(text, model?) expects text and an optional model", span));
+                }
+                let Value::String(text) = &args[0] else {
+                    return Err(self.error("ai.embeddings.create() text must be a string", span));
+                };
+                let model = match args.get(1) {
+                    None => None,
+                    Some(Value::String(value)) => Some(value.as_str()),
+                    Some(_) => return Err(self.error("ai.embeddings.create() model must be a string", span)),
+                };
+                let values = self.ai_registry.create_embedding(text, model)
+                    .map_err(|error| self.map_ai_error(error, span))?;
+                Ok(Value::List(Rc::new(RefCell::new(values.into_iter().map(|value| Value::Float(value as f64)).collect()))))
+            }
+            _ => Err(self.error(&format!("unknown AI function ai.{module}.{name}"), span)),
+        }
+    }
+
     fn call_net(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match (module, name) {
             ("dns", "resolve") => {
