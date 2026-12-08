@@ -3,6 +3,7 @@
 //! Device access is supplied by the host through `DeviceBackend`; the interpreter
 //! itself does not assume that a platform or hardware resource is available.
 
+pub mod ai;
 pub mod android_backend;
 pub mod builtins;
 pub mod device;
@@ -20,4 +21,5 @@ pub mod semantic;
 pub mod source_ownership;
 pub mod typecheck;
 
+pub use ai::{AiBackend, AiCapability, AiError, AiGenerationRequest, AiGenerationResponse, AiRegistry};
 pub use interpreter::{Interpreter, RuntimeError, RuntimeErrorCode, Value};
