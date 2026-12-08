@@ -9,6 +9,7 @@ pub fn is_builtin(name: &str) -> bool {
         "modules" |
         "implemented_modules" |
         "module_info" |
+        "assert" |
         "str" |
         "float" |
         "abs" |
@@ -65,7 +66,7 @@ mod tests {
     use super::is_builtin;
     #[test]
     fn recognizes_every_registered_builtin() {
-        for name in ["modules", "implemented_modules", "module_info", "str", "float", "abs", "floor", "ceil", "print", "input", "len", "push", "pop", "keys", "has_key", "remove", "values", "sorted", "reverse", "upper", "lower", "trim", "trim_start", "trim_end", "contains", "starts_with", "ends_with", "replace", "split", "join", "read_text", "write_text", "append_text", "file_exists", "create_dir", "path_join", "current_dir", "absolute_path", "is_dir", "is_file", "file_size", "list_dir", "range", "sum", "sqrt", "pow", "min", "max", "round", "int", "type"] {
+        for name in ["modules", "implemented_modules", "module_info", "assert", "str", "float", "abs", "floor", "ceil", "print", "input", "len", "push", "pop", "keys", "has_key", "remove", "values", "sorted", "reverse", "upper", "lower", "trim", "trim_start", "trim_end", "contains", "starts_with", "ends_with", "replace", "split", "join", "read_text", "write_text", "append_text", "file_exists", "create_dir", "path_join", "current_dir", "absolute_path", "is_dir", "is_file", "file_size", "list_dir", "range", "sum", "sqrt", "pow", "min", "max", "round", "int", "type"] {
             assert!(is_builtin(name), "missing built-in: {name}");
         }
     }
