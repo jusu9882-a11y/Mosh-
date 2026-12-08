@@ -1354,10 +1354,9 @@ mod tests {
 
     #[test]
     fn device_namespace_calls_allow_host_validated_arguments() {
-        assert!(checked("device.camera.pixel(1, 1)\\n").is_ok());
-        assert!(checked("device.battery.is_supported()\\n").is_ok());
+        assert!(checked("device.camera.pixel(1, 1)\n").is_ok());
+        assert!(checked("device.battery.is_supported()\n").is_ok());
     }
-
     #[test]
     fn network_and_web_namespace_calls_pass_static_name_and_type_analysis() {
         assert!(checked("let addresses = net.dns.resolve(\"localhost\", 80)\nprint(addresses)\n").is_ok());
