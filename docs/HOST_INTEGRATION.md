@@ -60,7 +60,7 @@ Evaluation returns a JSON object with either ok: true and a string-valued value,
 
 The default C ABI runtime uses the Linux/Android procfs/sysfs backend where available. The Android JNI wrapper injects an Android framework backend for battery telemetry and composes the procfs/sysfs backend for memory, CPU, and storage. Rust hosts can inject a custom DeviceBackend through Interpreter::with_device_backend.
 
-The C ABI currently uses the default backend; a C callback table for custom native device backends is not yet part of the ABI. The Android JNI entry point accepts an AndroidDeviceHost object for battery callbacks. Native evaluation runs semantic name resolution and static type checking before executing source, matching the CLI file runner. Camera, Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, iOS protected-resource APIs, and Windows WinRT/Win32 APIs still require dedicated bridge implementations and physical-device verification.
+The C ABI currently uses the default backend; a C callback table for custom native device backends is not yet part of the ABI. The Android JNI entry point accepts an AndroidDeviceHost object for battery callbacks and forwards validated, copied CameraX luminance frames into Rust-owned memory. Native evaluation runs semantic name resolution and static type checking before executing source, matching the CLI file runner. Wi-Fi, Bluetooth, NFC, GPS, microphone, and sensors still require dedicated Android bridge implementations; iOS protected-resource APIs and Windows WinRT/Win32 APIs also require platform adapters and physical-device verification.
 
 ## Security
 
