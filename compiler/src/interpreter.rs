@@ -141,6 +141,30 @@ impl fmt::Display for Value {
     }
 }
 
+/// Stable machine-readable runtime error categories.
+///
+/// Keep the string representation stable for embedders while ensuring that
+/// core operations select their category explicitly rather than by parsing
+/// human-readable diagnostic text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeErrorCode {
+    Runtime,
+    MathDivisionByZero,
+    MathOverflow,
+    Json,
+}
+
+impl RuntimeErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Runtime => "RUNTIME_ERROR",
+            Self::MathDivisionByZero => "MATH_DIVISION_BY_ZERO",
+            Self::MathOverflow => "MATH_OVERFLOW",
+            Self::Json => "JSON_ERROR",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeError {
     pub message: String,
@@ -1525,10 +1549,10 @@ impl Interpreter {
         use TokenKind::*;
         match (lhs, op, rhs) {
             (Value::String(a), Plus, Value::String(b)) => Ok(Value::String(a + &b)),
-            (Value::Integer(a), Plus, Value::Integer(b)) => a.checked_add(b).map(Value::Integer).ok_or_else(|| self.error("integer overflow", span)),
+            (Value::Integer(a), Plus, Value::Integer(b)) => a.checked_add(b).map(Value::Integer).ok_or_else(|| self.error_with_code(RuntimeErrorCode::MathOverflow, "integer overflow", span)),
             (Value::Integer(a), Minus, Value::Integer(b)) => a.checked_sub(b).map(Value::Integer).ok_or_else(|| self.error("integer overflow", span)),
             (Value::Integer(a), Star, Value::Integer(b)) => a.checked_mul(b).map(Value::Integer).ok_or_else(|| self.error("integer overflow", span)),
-            (Value::Integer(_), Slash, Value::Integer(0)) | (Value::Integer(_), Percent, Value::Integer(0)) => Err(self.error("division by zero", span)),
+            (Value::Integer(_), Slash, Value::Integer(0)) | (Value::Integer(_), Percent, Value::Integer(0)) => Err(self.error_with_code(RuntimeErrorCode::MathDivisionByZero, "division by zero", span)),
             (Value::Integer(a), Slash, Value::Integer(b)) => a.checked_div(b).map(Value::Integer).ok_or_else(|| self.error("integer overflow", span)),
             (Value::Integer(a), Percent, Value::Integer(b)) => a.checked_rem(b).map(Value::Integer).ok_or_else(|| self.error("integer overflow", span)),
             (Value::Float(a), Plus, Value::Float(b)) => Ok(Value::Float(a + b)),
@@ -1585,29 +1609,24 @@ impl Interpreter {
     }
 
     fn error(&self, message: &str, span: Span) -> RuntimeError {
-        let lower = message.to_ascii_lowercase();
-        let code = if lower.contains("division by zero") { "MATH_DIVISION_BY_ZERO" }
-            else if lower.contains("overflow") { "MATH_OVERFLOW" }
-            else if lower.contains("json") || lower.contains("serialize") || lower.contains("deserialize") { "JSON_ERROR" }
-            else if lower.contains("permission") { "PERMISSION_DENIED" }
-            else if lower.contains("undefined") || lower.contains("no key") { "NAME_NOT_FOUND" }
-            else if lower.contains("expects") || lower.contains("must be") || lower.contains("invalid") { "INVALID_ARGUMENT" }
-            else if lower.contains("failed") || lower.contains("error") { "RUNTIME_OPERATION_FAILED" }
-            else { "RUNTIME_ERROR" };
-        RuntimeError { message: message.to_owned(), code: code.to_owned(), span }
+        self.error_with_code(RuntimeErrorCode::Runtime, message, span)
+    }
+
+    fn error_with_code(&self, code: RuntimeErrorCode, message: &str, span: Span) -> RuntimeError {
+        RuntimeError { message: message.to_owned(), code: code.as_str().to_owned(), span }
     }
 
     fn call_std(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match (module, name) {
             ("json", "encode" | "stringify") => {
                 if args.len() != 1 { return Err(self.error("std.json.encode() expects exactly one value", span)); }
-                let json = value_to_json(&args[0], 0).map_err(|e| self.error(&format!("JSON encode error: {e}"), span))?;
+                let json = value_to_json(&args[0], 0).map_err(|e| self.error_with_code(RuntimeErrorCode::Json, &format!("JSON encode error: {e}"), span))?;
                 serde_json::to_string(&json).map(Value::String).map_err(|e| self.error(&format!("JSON encode error: {e}"), span))
             }
             ("json", "decode" | "parse") => {
                 if args.len() != 1 { return Err(self.error("std.json.decode() expects exactly one JSON string", span)); }
                 let Value::String(source) = &args[0] else { return Err(self.error("std.json.decode() input must be a string", span)); };
-                let json: serde_json::Value = serde_json::from_str(source).map_err(|e| self.error(&format!("JSON decode error: {e}"), span))?;
+                let json: serde_json::Value = serde_json::from_str(source).map_err(|e| self.error_with_code(RuntimeErrorCode::Json, &format!("JSON decode error: {e}"), span))?;
                 json_to_value(json).map_err(|e| self.error(&format!("JSON decode error: {e}"), span))
             }
             ("time", "now" | "unix_seconds" | "unix_millis") => {
@@ -1841,10 +1860,20 @@ mod tests {
         assert_eq!(run("std.time.sleep_ms(0)\n").unwrap(), Value::Nil);
     }
     #[test]
+    #[test]
     fn runtime_error_has_stable_machine_readable_code() {
-        assert_eq!(run("1 / 0\n").unwrap_err().code, "MATH_DIVISION_BY_ZERO");
+        assert_eq!(run("1 / 0\\n").unwrap_err().code, "MATH_DIVISION_BY_ZERO");
+        assert_eq!(run("raise \\"division by zero\\"\\n").unwrap_err().code, "RUNTIME_ERROR");
+        assert_eq!(run("raise \\"integer overflow\\"\\n").unwrap_err().code, "RUNTIME_ERROR");
     }
 
+    #[test]
+    fn integer_overflow_uses_its_explicit_error_category() {
+        assert_eq!(
+            run("9223372036854775807 + 1\\n").unwrap_err().code,
+            "MATH_OVERFLOW"
+        );
+    }
     #[test]
     fn std_files_reads_writes_appends_and_lists_real_files() {
         let root = std::env::temp_dir().join(format!("mosh-std-files-{}", std::process::id()));
