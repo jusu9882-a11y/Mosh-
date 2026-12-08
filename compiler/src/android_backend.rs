@@ -30,7 +30,7 @@ impl AndroidBackend {
         let mut env = self.vm.attach_current_thread()
             .map_err(|error| jni_error(module, method, error))?;
         let value = env.call_method(self.host.as_obj(), method, "()Z", &[])
-            .map_err(|error| jni_error(method, error))?;
+            .map_err(|error| jni_error(module, method, error))?;
         value.z().map_err(|error| jni_error(method, error))
     }
 
