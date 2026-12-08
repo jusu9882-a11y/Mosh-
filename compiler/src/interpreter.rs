@@ -2463,6 +2463,27 @@ mod tests {
     }
 
     #[test]
+    fn std_stats_computes_descriptive_statistics_for_lists_and_tuples() {
+        let mean = run("std.stats.mean([1, 2, 3, 4, 5])\n").unwrap();
+        assert_eq!(mean, Value::Float(3.0));
+        let median = run("std.stats.median((1, 9, 3, 7))\n").unwrap();
+        assert_eq!(median, Value::Float(5.0));
+        let variance = run("std.stats.variance([1, 2, 3])\n").unwrap();
+        let Value::Float(variance) = variance else { panic!("expected variance"); };
+        assert!((variance - 2.0 / 3.0).abs() < 1e-10);
+        let deviation = run("std.stats.standard_deviation([1, 2, 3])\n").unwrap();
+        let Value::Float(deviation) = deviation else { panic!("expected standard deviation"); };
+        assert!((deviation - (2.0_f64 / 3.0).sqrt()).abs() < 1e-10);
+    }
+
+    #[test]
+    fn std_stats_rejects_empty_non_numeric_and_non_finite_inputs() {
+        assert!(run("std.stats.mean([])\n").unwrap_err().message.contains("must not be empty"));
+        assert!(run("std.stats.mean([1, \"two\"])\n").unwrap_err().message.contains("only numbers"));
+        assert!(run("std.stats.mean(42)\n").unwrap_err().message.contains("list or tuple"));
+    }
+
+    #[test]
     fn std_json_round_trips_nested_values_and_rejects_invalid_input() {
         assert_eq!(run("let x = std.json.decode(\"{\\\"name\\\":\\\"Mosh\\\",\\\"items\\\":[1,true,null]}\")\nx[\"items\"][1]\n").unwrap(), Value::Boolean(true));
         assert_eq!(run("std.json.encode({\"z\": 2, \"a\": [true, \"ok\"]})\n").unwrap(), Value::String("{\"a\":[true,\"ok\"],\"z\":2}".into()));
