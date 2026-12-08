@@ -1,0 +1,13 @@
+@ Namespaced standard library functions share the core runtime implementations.
+let title = std.strings.trim("  Mosh Language  ")
+print(std.strings.upper(title))
+print(std.strings.replace(title, "Language", "Interpreter"))
+
+let numbers = std.collections.range(1, 5)
+std.collections.push(numbers, 5)
+print(std.collections.sorted(numbers))
+print(std.collections.sum(numbers))
+
+print(std.math.pow(2, 8))
+print(std.math.sqrt(81))
+print(std.math.max(8, 3, 12))
