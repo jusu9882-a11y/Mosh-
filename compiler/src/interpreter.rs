@@ -2355,6 +2355,59 @@ mod tests {
         assert_eq!(error.code, "HTTP_TLS_UNAVAILABLE");
     }
 
+    #[derive(Debug)]
+    struct TestAiBackend;
+
+    impl AiBackend for TestAiBackend {
+        fn provider_name(&self) -> &str { "local-test" }
+        fn is_available(&self) -> bool { true }
+        fn models(&self) -> Vec<String> { vec!["tiny-model".into()] }
+        fn supports_embeddings(&self) -> bool { true }
+        fn generate_text(&self, request: &AiGenerationRequest) -> Result<crate::ai::AiGenerationResponse, AiError> {
+            Ok(crate::ai::AiGenerationResponse {
+                text: format!("answer: {}", request.prompt),
+                provider: "local-test".into(),
+                model: request.model.clone().unwrap_or_else(|| "tiny-model".into()),
+                input_tokens: Some(2),
+                output_tokens: Some(3),
+                finish_reason: Some("stop".into()),
+            })
+        }
+        fn create_embedding(&self, _text: &str, _model: Option<&str>) -> Result<Vec<f32>, AiError> {
+            Ok(vec![0.1, 0.2, 0.3])
+        }
+    }
+
+    #[test]
+    fn ai_text_generation_returns_normalized_provider_metadata() {
+        let mut interpreter = Interpreter::with_ai_backend(Arc::new(TestAiBackend));
+        let source = "ai.text.generate(\"explain borrowing\", {\"model\": \"tiny-model\", \"max_tokens\": 64, \"temperature\": 0.2})\n";
+        let result = interpreter.execute(&parse(&tokenize(source).unwrap()).unwrap()).unwrap();
+        let Value::Dict(response) = result else { panic!("expected AI response dictionary"); };
+        let response = response.borrow();
+        assert_eq!(response.get("text"), Some(&Value::String("answer: explain borrowing".into())));
+        assert_eq!(response.get("provider"), Some(&Value::String("local-test".into())));
+        assert_eq!(response.get("model"), Some(&Value::String("tiny-model".into())));
+        assert_eq!(response.get("output_tokens"), Some(&Value::Integer(3)));
+    }
+
+    #[test]
+    fn ai_embeddings_return_numeric_vectors_and_provider_status() {
+        let mut interpreter = Interpreter::with_ai_backend(Arc::new(TestAiBackend));
+        let source = "ai.embeddings.create(\"mosh\")\n";
+        let result = interpreter.execute(&parse(&tokenize(source).unwrap()).unwrap()).unwrap();
+        assert_eq!(result, Value::List(Rc::new(RefCell::new(vec![Value::Float(0.1), Value::Float(0.2), Value::Float(0.3)]))));
+        assert_eq!(run("ai.text.is_available()\n").unwrap(), Value::Boolean(false));
+    }
+
+    #[test]
+    fn ai_runtime_rejects_missing_provider_and_unknown_options() {
+        assert_eq!(run("ai.text.generate(\"hello\")\n").unwrap_err().code, "AI_UNAVAILABLE");
+        let mut interpreter = Interpreter::with_ai_backend(Arc::new(TestAiBackend));
+        let source = "ai.text.generate(\"hello\", {\"unknown\": 1})\n";
+        assert_eq!(interpreter.execute(&parse(&tokenize(source).unwrap()).unwrap()).unwrap_err().code, "AI_INVALID_REQUEST");
+    }
+
     #[test]
     fn std_json_round_trips_nested_values_and_rejects_invalid_input() {
         assert_eq!(run("let x = std.json.decode(\"{\\\"name\\\":\\\"Mosh\\\",\\\"items\\\":[1,true,null]}\")\nx[\"items\"][1]\n").unwrap(), Value::Boolean(true));
