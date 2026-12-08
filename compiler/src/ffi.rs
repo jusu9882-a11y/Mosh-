@@ -11,7 +11,7 @@ use std::ptr;
 use crate::interpreter::Interpreter;
 use crate::device_stream::LumaFrame;
 use std::sync::Mutex;
-use crate::{lexer, parser};
+use crate::{lexer, parser, semantic, typecheck};
 
 pub struct MoshRuntime {
     interpreter: Interpreter,
@@ -119,6 +119,8 @@ pub unsafe extern "C" fn mosh_runtime_eval(
             .map_err(|error| format!("source is not valid UTF-8: {error}"))?;
         let tokens = lexer::tokenize(source).map_err(|error| error.to_string())?;
         let program = parser::parse(&tokens).map_err(|error| error.to_string())?;
+        semantic::analyze(&program).map_err(|errors| errors.into_iter().map(|error| error.to_string()).collect::<Vec<_>>().join("\\n"))?;
+        typecheck::check(&program).map_err(|errors| errors.into_iter().map(|error| error.to_string()).collect::<Vec<_>>().join("\\n"))?;
         // SAFETY: runtime validity is part of the caller contract; calls must be serialized.
         let result = (*runtime)
             .interpreter
@@ -242,6 +244,41 @@ mod tests {
             mosh_string_free(output);
             mosh_runtime_free(runtime);
         }
+    }
+
+    #[test]
+    fn c_abi_rejects_undefined_names_before_interpreter_execution() {
+        let runtime = mosh_runtime_new();
+        let source = CString::new("missing_name\\n").unwrap();
+        // SAFETY: runtime and source are valid for this call.
+        let output = unsafe { mosh_runtime_eval(runtime, source.as_ptr()) };
+        // SAFETY: output is a valid owned string returned by the ABI.
+        let json = unsafe { CStr::from_ptr(output) }.to_str().unwrap();
+        assert!(json.contains("use of undefined name"), "{json}");
+        // SAFETY: output and runtime are each freed exactly once.
+        unsafe { mosh_string_free(output); mosh_runtime_free(runtime); }
+    }
+
+    #[test]
+    fn c_abi_rejects_static_type_errors_before_mutating_runtime_state() {
+        let runtime = mosh_runtime_new();
+        let invalid = CString::new("let invalid: Int = \\"not an integer\\"\\n").unwrap();
+        // SAFETY: runtime and source are valid for this call.
+        let output = unsafe { mosh_runtime_eval(runtime, invalid.as_ptr()) };
+        // SAFETY: output is a valid owned string returned by the ABI.
+        let json = unsafe { CStr::from_ptr(output) }.to_str().unwrap();
+        assert!(json.contains("expected Int") || json.contains("type mismatch"), "{json}");
+        // SAFETY: release output before the next call.
+        unsafe { mosh_string_free(output); }
+        let valid = CString::new("let answer = 40 + 2\\nanswer\\n").unwrap();
+        // SAFETY: runtime and source are valid for this call.
+        let output = unsafe { mosh_runtime_eval(runtime, valid.as_ptr()) };
+        // SAFETY: output is a valid owned string returned by the ABI.
+        let json = unsafe { CStr::from_ptr(output) }.to_str().unwrap();
+        assert!(json.contains("\\"ok\\":true"), "{json}");
+        assert!(json.contains("\\"value\\":\\"42\\""), "{json}");
+        // SAFETY: output and runtime are each freed exactly once.
+        unsafe { mosh_string_free(output); mosh_runtime_free(runtime); }
     }
 
     #[test]
