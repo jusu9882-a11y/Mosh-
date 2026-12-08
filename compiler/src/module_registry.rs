@@ -41,9 +41,9 @@ impl ModuleRegistry {
                 },
                 ModuleDescriptor {
                     namespace: "web",
-                    implemented: false,
-                    description: "HTTP, WebSocket, and web-server integrations",
-                    modules: &["http", "websocket", "server"],
+                    implemented: true,
+                    description: "HTTP/1.x client for plain HTTP; HTTPS, WebSocket, and server APIs are not yet implemented",
+                    modules: &["http"],
                 },
                 ModuleDescriptor {
                     namespace: "app",
@@ -77,9 +77,9 @@ impl ModuleRegistry {
                 },
                 ModuleDescriptor {
                     namespace: "net",
-                    implemented: false,
-                    description: "Low-level network protocols and services",
-                    modules: &["tcp", "udp", "dns"],
+                    implemented: true,
+                    description: "Bounded TCP request client and DNS address resolution; UDP and server sockets are not yet implemented",
+                    modules: &["tcp", "dns"],
                 },
             ],
         }
@@ -115,7 +115,8 @@ mod tests {
         let registry = ModuleRegistry::new();
         assert_eq!(registry.get("device").unwrap().implemented, true);
         assert_eq!(registry.get("std").unwrap().implemented, true);
-        assert_eq!(registry.get("web").unwrap().implemented, false);
+        assert_eq!(registry.get("web").unwrap().implemented, true);
+        assert_eq!(registry.get("net").unwrap().implemented, true);
         assert!(registry.get("not_a_namespace").is_none());
     }
 }
