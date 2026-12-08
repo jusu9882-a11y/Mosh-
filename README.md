@@ -98,6 +98,16 @@ Start the REPL:
 cargo run --bin mosh
 ```
 
+## Networking and HTTP client
+
+The `net` and `web` namespaces provide synchronous, bounded client-side networking:
+
+- `net.dns.resolve(host, port)` returns the resolved socket addresses.
+- `net.tcp.request(address, request, timeout_ms)` sends UTF-8 data over TCP and reads the response until the peer closes its write side.
+- `web.http.get(url, timeout_ms)` performs an HTTP/1.x GET and returns a dictionary containing `status`, `headers`, and `body`.
+
+Network timeouts must be between 1 and 60000 milliseconds. TCP and HTTP responses are limited to 8 MiB. The initial HTTP client supports plain `http://` only; HTTPS, certificate validation, redirects, WebSockets, UDP, and server sockets are not implemented yet. Network operations use the host's normal network permissions and are not a sandbox.
+
 ## Namespaced standard-library modules
 
 The standard library exposes focused namespaces in addition to the top-level convenience built-ins:
