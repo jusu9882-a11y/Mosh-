@@ -106,8 +106,7 @@ Android also exposes `device.wifi.is_supported()` / `is_available()` for Wi-Fi h
 
 ~~~mosh
 let sensors = device.sensors.list()
-for sensor in sensors:
-    print(sensor["name"], sensor["vendor"], sensor["type"])
+print(sensors)
 ~~~
 
 ## Networking and HTTP client
