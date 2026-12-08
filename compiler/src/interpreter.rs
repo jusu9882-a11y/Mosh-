@@ -1860,20 +1860,20 @@ mod tests {
         assert_eq!(run("std.time.sleep_ms(0)\n").unwrap(), Value::Nil);
     }
     #[test]
-    #[test]
     fn runtime_error_has_stable_machine_readable_code() {
-        assert_eq!(run("1 / 0\\n").unwrap_err().code, "MATH_DIVISION_BY_ZERO");
-        assert_eq!(run("raise \\"division by zero\\"\\n").unwrap_err().code, "RUNTIME_ERROR");
-        assert_eq!(run("raise \\"integer overflow\\"\\n").unwrap_err().code, "RUNTIME_ERROR");
+        assert_eq!(run("1 / 0\n").unwrap_err().code, "MATH_DIVISION_BY_ZERO");
+        assert_eq!(run("raise \"division by zero\"\n").unwrap_err().code, "RUNTIME_ERROR");
+        assert_eq!(run("raise \"integer overflow\"\n").unwrap_err().code, "RUNTIME_ERROR");
     }
 
     #[test]
     fn integer_overflow_uses_its_explicit_error_category() {
         assert_eq!(
-            run("9223372036854775807 + 1\\n").unwrap_err().code,
+            run("9223372036854775807 + 1\n").unwrap_err().code,
             "MATH_OVERFLOW"
         );
     }
+
     #[test]
     fn std_files_reads_writes_appends_and_lists_real_files() {
         let root = std::env::temp_dir().join(format!("mosh-std-files-{}", std::process::id()));
