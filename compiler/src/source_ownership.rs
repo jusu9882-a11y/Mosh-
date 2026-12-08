@@ -845,9 +845,8 @@ mod tests {
 
     #[test]
     fn namespaced_collection_mutators_take_temporary_exclusive_access() {
-        assert!(check("let items = [1]\\nstd.collections.push(items, 2)\\nstd.collections.pop(items)\\nstd.collections.remove(items, 0)\\n").is_ok());
+        assert!(check("let items = [1]\nstd.collections.push(items, 2)\nstd.collections.pop(items)\nstd.collections.remove(items, 0)\n").is_ok());
     }
-
     #[test]
     fn collection_mutators_take_temporary_exclusive_access() {
         assert!(check("let items = [1]\npush(items, 2)\npop(items)\nremove(items, 0)\n").is_ok());
