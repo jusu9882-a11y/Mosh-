@@ -259,6 +259,25 @@ for number in [1, 2, 3, 4]:
 print(total)
 ```
 
+## Host-provided AI integration
+
+Mosh exposes an optional ai namespace backed by a host-supplied Rust provider. It does not bundle a model, API key, cloud service, or network transport. Without a configured provider, ai.text.is_available() and ai.embeddings.is_available() return false, and generation returns AI_UNAVAILABLE.
+
+~~~mosh
+if ai.text.is_available():
+    print(ai.text.provider())
+    print(ai.text.models())
+    let result = ai.text.generate("Explain Mosh ownership", {
+        "max_tokens": 256,
+        "temperature": 0.2
+    })
+    print(result["text"])
+else:
+    print("No AI provider configured")
+~~~
+
+A host may implement a local model adapter, a cloud API adapter, or an application-managed provider. Provider selection, credentials, network access, consent, and privacy controls remain the host application's responsibility. See docs/HOST_INTEGRATION.md for the Rust integration contract. The C ABI and Android JNI wrapper do not yet expose AI provider injection.
+
 ## Ecosystem architecture
 
 Mosh's planned general-purpose runtime architecture and staged roadmap are documented in [docs/ECOSYSTEM_ARCHITECTURE.md](docs/ECOSYSTEM_ARCHITECTURE.md). The document separates implemented capabilities from future namespaces and defines the module, host-adapter, permission, resource-lifecycle, and security contracts.
