@@ -819,7 +819,7 @@ impl Interpreter {
             Expr::Member { object, name, span } => {
                 match self.eval(object)? {
                     Value::DeviceRoot => Ok(Value::DeviceModule(name.clone())),
-                    Value::StdRoot if name == "json" || name == "time" || name == "env" || name == "paths" || name == "files" => Ok(Value::StdModule(name.clone())),
+                    Value::StdRoot if ["json", "time", "env", "paths", "files", "strings", "collections", "math"].contains(&name.as_str()) => Ok(Value::StdModule(name.clone())),
                     Value::StdRoot => Err(self.error(&format!("std has no module '{name}'"), *span)),
                     Value::StdModule(module) => {
                         let allowed: &[&str] = match module.as_str() {
@@ -828,6 +828,9 @@ impl Interpreter {
                             "env" => &["get", "has", "args", "current_exe"],
                             "paths" => &["join", "file_name", "extension", "stem", "parent", "is_absolute", "is_file", "is_dir"],
                             "files" => &["read_text", "write_text", "append_text", "exists", "is_file", "is_dir", "file_size", "create_dir", "list_dir"],
+                            "strings" => &["upper", "lower", "trim", "trim_start", "trim_end", "contains", "starts_with", "ends_with", "replace", "split", "join"],
+                            "collections" => &["len", "push", "pop", "keys", "has_key", "remove", "values", "sorted", "reverse", "range", "sum"],
+                            "math" => &["abs", "sqrt", "floor", "ceil", "round", "pow", "min", "max"],
                             _ => &[],
                         };
                         if allowed.contains(&name.as_str()) { Ok(Value::StdFunction(module, name.clone())) }
@@ -1616,7 +1619,24 @@ impl Interpreter {
         RuntimeError { message: message.to_owned(), code: code.as_str().to_owned(), span }
     }
 
-    fn call_std(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+    fn call_std(&mut self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+        match module {
+            // Namespaced modules reuse the same tested implementations as the
+            // corresponding top-level built-ins.
+            "strings" | "collections" | "math" => {
+                let builtin = match (module, name) {
+                    ("strings", "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join") => name,
+                    ("collections", "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "range" | "sum") => name,
+                    ("math", "abs" | "sqrt" | "floor" | "ceil" | "round" | "pow" | "min" | "max") => name,
+                    _ => return Err(self.error(&format!("unknown standard function std.{module}.{name}"), span)),
+                };
+                self.call(builtin, args.into_iter().map(RuntimeArgument::Value).collect(), span)
+            }
+            _ => self.call_std_io(module, name, args, span),
+        }
+    }
+
+    fn call_std_io(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match (module, name) {
             ("json", "encode" | "stringify") => {
                 if args.len() != 1 { return Err(self.error("std.json.encode() expects exactly one value", span)); }
@@ -1844,6 +1864,34 @@ mod tests {
         // Without the static checker, the runtime's weak reference must still
         // become unusable once the function's local binding has been dropped.
         assert!(result.is_err() || matches!(result, Ok(Value::Reference(reference, _)) if reference.upgrade().is_none()));
+    }
+
+    #[test]
+    fn std_strings_module_uses_the_core_string_implementations() {
+        assert_eq!(run("std.strings.upper(\"mosh\")\n").unwrap(), Value::String("MOSH".into()));
+        assert_eq!(run("std.strings.split(\"a,b,c\", \",\")\n").unwrap(), Value::List(Rc::new(RefCell::new(vec![
+            Value::String("a".into()), Value::String("b".into()), Value::String("c".into())
+        ]))));
+        assert_eq!(run("std.strings.contains(\"mosh language\", \"language\")\n").unwrap(), Value::Boolean(true));
+    }
+
+    #[test]
+    fn std_collections_module_exposes_mutating_and_read_only_helpers() {
+        assert_eq!(run("let items = [3, 1, 2]\nstd.collections.push(items, 4)\nstd.collections.len(items)\n").unwrap(), Value::Integer(4));
+        assert_eq!(run("std.collections.sorted([3, 1, 2])\n").unwrap(), Value::List(Rc::new(RefCell::new(vec![Value::Integer(1), Value::Integer(2), Value::Integer(3)]))));
+    }
+
+    #[test]
+    fn std_math_module_uses_checked_numeric_helpers() {
+        assert_eq!(run("std.math.pow(2, 8)\n").unwrap(), Value::Integer(256));
+        assert_eq!(run("std.math.sqrt(81)\n").unwrap(), Value::Float(9.0));
+        assert!(run("std.math.sqrt(-1)\n").is_err());
+    }
+
+    #[test]
+    fn std_modules_reject_unknown_functions() {
+        assert!(run("std.math.execute(1)\n").is_err());
+        assert!(run("std.strings.execute(1)\n").is_err());
     }
 
     #[test]
