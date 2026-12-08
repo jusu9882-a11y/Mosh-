@@ -886,7 +886,7 @@ impl Interpreter {
                         else { Err(self.error(&format!("std.{module} has no function '{name}'"), *span)) }
                     },
                     Value::DeviceModule(module) => {
-                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above", "threshold_mask", "regions"];
+                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "list", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above", "threshold_mask", "regions"];
                         if METHODS.contains(&name.as_str()) {
                             Ok(Value::DeviceFunction(module.clone(), name.clone()))
                         } else {
@@ -1049,6 +1049,23 @@ impl Interpreter {
                 components.push(Value::Dict(Rc::new(RefCell::new(fields))));
             }
             return Ok(Value::List(Rc::new(RefCell::new(components))));
+        }
+        if module == "sensors" && method == "list" {
+            if !args.is_empty() { return Err(self.error("device.sensors.list() expects no arguments", span)); }
+            let sensors = self.device_registry.read_sensors().map_err(|error| self.error(&error.to_string(), span))?;
+            let values = sensors.into_iter().map(|sensor| {
+                let mut fields = HashMap::new();
+                fields.insert("type".into(), Value::Integer(sensor.sensor_type as i64));
+                fields.insert("name".into(), Value::String(sensor.name));
+                fields.insert("vendor".into(), Value::String(sensor.vendor));
+                fields.insert("version".into(), Value::Integer(sensor.version as i64));
+                fields.insert("max_range".into(), Value::Float(sensor.max_range));
+                fields.insert("resolution".into(), Value::Float(sensor.resolution));
+                fields.insert("power_ma".into(), Value::Float(sensor.power_ma));
+                fields.insert("wake_up".into(), Value::Boolean(sensor.wake_up));
+                Value::Dict(Rc::new(RefCell::new(fields)))
+            }).collect();
+            return Ok(Value::List(Rc::new(RefCell::new(values))));
         }
         if !args.is_empty() {
             return Err(self.error(&format!("device.{module}.{method}() expects no arguments"), span));
