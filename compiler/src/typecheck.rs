@@ -1300,6 +1300,7 @@ fn std_module_builtin_call(expression: &Expr) -> Option<&str> {
         "strings" => matches!(function.as_str(), "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join"),
         "collections" => matches!(function.as_str(), "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "range" | "sum"),
         "math" => matches!(function.as_str(), "abs" | "sqrt" | "floor" | "ceil" | "round" | "pow" | "min" | "max"),
+        "stats" => matches!(function.as_str(), "mean" | "median" | "variance" | "standard_deviation"),
         _ => false,
     };
     allowed.then_some(function.as_str())
