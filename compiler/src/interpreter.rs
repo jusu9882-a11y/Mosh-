@@ -159,7 +159,9 @@ impl fmt::Display for Value {
             Self::WebRoot => write!(f, "<web namespace>"),
             Self::WebModule(name) => write!(f, "<web module {name}>"),
             Self::WebFunction(module, name) => write!(f, "<web function {module}.{name}>"),
-            Self::AiRoot => write!(f, "<ai namespace>"),\n            Self::AiModule(name) => write!(f, "<ai module {name}>"),\n            Self::AiFunction(module, name) => write!(f, "<ai function {module}.{name}>"),
+            Self::AiRoot => write!(f, "<ai namespace>"),
+            Self::AiModule(name) => write!(f, "<ai module {name}>"),
+            Self::AiFunction(module, name) => write!(f, "<ai function {module}.{name}>"),
             Self::Nil => write!(f, "nil"),
         }
     }
@@ -179,6 +181,9 @@ pub enum RuntimeErrorCode {
     Network,
     NetworkTimeout,
     HttpTlsUnavailable,
+    AiUnavailable,
+    AiInvalidRequest,
+    AiProviderFailure,
 }
 
 impl RuntimeErrorCode {
@@ -191,7 +196,9 @@ impl RuntimeErrorCode {
             Self::Network => "NETWORK_ERROR",
             Self::NetworkTimeout => "NETWORK_TIMEOUT",
             Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",
-            Self::AiUnavailable => "AI_UNAVAILABLE",\n            Self::AiInvalidRequest => "AI_INVALID_REQUEST",\n            Self::AiProviderFailure => "AI_PROVIDER_FAILURE",
+            Self::AiUnavailable => "AI_UNAVAILABLE",
+            Self::AiInvalidRequest => "AI_INVALID_REQUEST",
+            Self::AiProviderFailure => "AI_PROVIDER_FAILURE",
         }
     }
 }
