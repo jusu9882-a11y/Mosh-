@@ -203,7 +203,7 @@ impl DeviceBackend for AndroidBackend {
     }
 
     fn permission_state(&self, module: &str) -> Result<PermissionState, DeviceError> {
-        if module == "device.sensors" {
+        if matches!(module, "device.sensors" | "device.wifi" | "device.nfc") {
             if !self.capability(module).supported { return Err(DeviceError::unsupported(module, "permission_state")); }
             return Ok(PermissionState::NotRequired);
         }
