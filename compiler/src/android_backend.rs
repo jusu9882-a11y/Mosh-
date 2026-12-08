@@ -217,7 +217,7 @@ impl DeviceBackend for AndroidBackend {
     }
 
     fn request_permission(&self, module: &str) -> Result<PermissionState, DeviceError> {
-        if module == "device.sensors" {
+        if matches!(module, "device.sensors" | "device.wifi" | "device.nfc") {
             if !self.capability(module).supported { return Err(DeviceError::unsupported(module, "request_permission")); }
             return Ok(PermissionState::NotRequired);
         }
