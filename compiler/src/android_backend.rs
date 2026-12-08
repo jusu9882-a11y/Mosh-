@@ -256,6 +256,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_android_sensor_inventory_and_validates_numeric_metadata() {
+        let sensors = parse_sensor_list(r#"[{"type":1,"name":"Accelerometer","vendor":"Example","version":3,"max_range":39.2,"resolution":0.01,"power_ma":0.2,"wake_up":false}]"#).unwrap();
+        assert_eq!(sensors.len(), 1);
+        assert_eq!(sensors[0].sensor_type, 1);
+        assert_eq!(sensors[0].name, "Accelerometer");
+        assert_eq!(sensors[0].vendor, "Example");
+        assert_eq!(sensors[0].version, 3);
+        assert_eq!(sensors[0].max_range, 39.2);
+        assert!(!sensors[0].wake_up);
+    }
+
+    #[test]
+    fn rejects_invalid_android_sensor_inventory() {
+        assert!(parse_sensor_list("{}").is_err());
+        assert!(parse_sensor_list(r#"[{"type":1,"name":"Accelerometer","max_range":-1,"resolution":0.01,"power_ma":0.2}]"#).is_err());
+    }
+
+    #[test]
     fn parses_android_battery_fields_and_optional_values() {
         let reading = parse_battery_data(
             "present=true;capacity_percent=76;state=Charging;voltage_mv=4012;current_ma=525.5;temperature_c=29.8;technology=Li-ion"
