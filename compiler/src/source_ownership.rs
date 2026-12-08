@@ -858,6 +858,11 @@ mod tests {
     }
 
     #[test]
+    fn ai_calls_borrow_prompt_text_without_moving_it() {
+        assert!(check("let prompt = \"explain ownership\"\nai.text.generate(prompt)\nprint(prompt)\n").is_ok());
+    }
+
+    #[test]
     fn network_calls_borrow_string_arguments_without_moving_them() {
         assert!(check("let address = \"127.0.0.1:80\"\nlet payload = \"hello\"\nnet.tcp.request(address, payload, 1000)\nprint(address)\nprint(payload)\n").is_ok());
     }
