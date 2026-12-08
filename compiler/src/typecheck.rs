@@ -1366,6 +1366,12 @@ mod tests {
         assert!(checked("device.battery.is_supported()\n").is_ok());
     }
     #[test]
+    fn ai_namespace_calls_pass_static_name_and_type_analysis() {
+        assert!(checked("let result = ai.text.generate(\"explain ownership\")\nprint(result)\n").is_ok());
+        assert!(checked("let vector = ai.embeddings.create(\"mosh\")\nprint(vector)\n").is_ok());
+    }
+
+    #[test]
     fn network_and_web_namespace_calls_pass_static_name_and_type_analysis() {
         assert!(checked("let addresses = net.dns.resolve(\"localhost\", 80)\nprint(addresses)\n").is_ok());
         assert!(checked("let response = web.http.get(\"http://localhost/\", 1000)\nprint(response)\n").is_ok());
