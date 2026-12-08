@@ -1675,11 +1675,11 @@ impl Interpreter {
             ("dns", "resolve") => {
                 if args.len() != 2 { return Err(self.error("net.dns.resolve() expects a host string and port integer", span)); }
                 let Value::String(host) = &args[0] else { return Err(self.error("net.dns.resolve() host must be a string", span)); };
-                let Value::Integer(port) = args[1] else { return Err(self.error("net.dns.resolve() port must be an integer", span)); };
-                if host.is_empty() || !(1..=65535).contains(&port) {
+                let Value::Integer(port) = &args[1] else { return Err(self.error("net.dns.resolve() port must be an integer", span)); };
+                if host.is_empty() || !(1..=65535).contains(port) {
                     return Err(self.error("net.dns.resolve() requires a non-empty host and port between 1 and 65535", span));
                 }
-                let addresses = (host.as_str(), port as u16).to_socket_addrs()
+                let addresses = (host.as_str(), *port as u16).to_socket_addrs()
                     .map_err(|error| self.error_with_code(RuntimeErrorCode::Network, &format!("DNS resolution failed for '{host}': {error}"), span))?;
                 let mut values = addresses.map(|address| address.to_string()).collect::<Vec<_>>();
                 values.sort();
@@ -1693,11 +1693,11 @@ impl Interpreter {
                 if args.len() != 3 { return Err(self.error("net.tcp.request() expects address, request text, and timeout milliseconds", span)); }
                 let Value::String(address) = &args[0] else { return Err(self.error("net.tcp.request() address must be a string", span)); };
                 let Value::String(request) = &args[1] else { return Err(self.error("net.tcp.request() request must be a string", span)); };
-                let Value::Integer(timeout_ms) = args[2] else { return Err(self.error("net.tcp.request() timeout must be an integer", span)); };
-                if address.is_empty() || !(1..=60_000).contains(&timeout_ms) {
+                let Value::Integer(timeout_ms) = &args[2] else { return Err(self.error("net.tcp.request() timeout must be an integer", span)); };
+                if address.is_empty() || !(1..=60_000).contains(timeout_ms) {
                     return Err(self.error("net.tcp.request() requires a non-empty address and timeout between 1 and 60000 milliseconds", span));
                 }
-                let timeout = Duration::from_millis(timeout_ms as u64);
+                let timeout = Duration::from_millis(*timeout_ms as u64);
                 let addresses = address.to_socket_addrs().map_err(|error| {
                     self.error_with_code(RuntimeErrorCode::Network, &format!("cannot resolve TCP address '{address}': {error}"), span)
                 })?.collect::<Vec<_>>();
