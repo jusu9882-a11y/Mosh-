@@ -25,6 +25,9 @@ class AndroidDeviceHost(context: Context) {
         appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
     private val sensorManager =
         appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val nfcAdapter = NfcAdapter.getDefaultAdapter(appContext)
 
     fun batterySupported(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && batteryManager != null
