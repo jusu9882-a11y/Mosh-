@@ -98,6 +98,10 @@ Start the REPL:
 cargo run --bin mosh
 ```
 
+## Android hardware sensor inventory
+
+On Android hosts, `device.sensors.is_supported()` and `device.sensors.is_available()` report SensorManager availability. `device.sensors.list()` returns the actual sensor inventory with type, name, vendor, version, maximum range, resolution, power, and wake-up metadata. This is an inventory API, not a live sensor stream; sampling and event subscriptions are not implemented yet. Other platforms report unsupported unless their native adapter supplies the sensor inventory.
+
 ## Networking and HTTP client
 
 The `net` and `web` namespaces provide synchronous, bounded client-side networking:
