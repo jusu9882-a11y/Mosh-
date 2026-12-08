@@ -2761,7 +2761,7 @@ message
     #[test]
     fn device_sensors_list_returns_host_inventory_as_mosh_values() {
         let mut interpreter = Interpreter::with_device_backend(Arc::new(SensorInventoryBackend));
-        let program = parse(&tokenize("device.sensors.list()\\n").unwrap()).unwrap();
+        let program = parse(&tokenize("device.sensors.list()\n").unwrap()).unwrap();
         let result = interpreter.execute(&program).unwrap();
         let Value::List(sensors) = result else { panic!("expected sensor list"); };
         assert_eq!(sensors.borrow().len(), 1);
@@ -2769,7 +2769,6 @@ message
         assert_eq!(sensor.borrow().get("name"), Some(&Value::String("Accelerometer".into())));
         assert_eq!(sensor.borrow().get("type"), Some(&Value::Integer(1)));
     }
-
     #[test]
     fn device_namespace_rejects_unknown_methods_and_arguments() {
         assert!(run("device.camera.unknown_method()\n").unwrap_err().message.contains("no method"));
