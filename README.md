@@ -259,6 +259,20 @@ for number in [1, 2, 3, 4]:
 print(total)
 ```
 
+## Standard descriptive statistics
+
+The standard library includes std.stats for numeric lists and tuples:
+
+~~~mosh
+let samples = [2, 4, 4, 4, 5, 5, 7, 9]
+print(std.stats.mean(samples))
+print(std.stats.median(samples))
+print(std.stats.variance(samples))
+print(std.stats.standard_deviation(samples))
+~~~
+
+Variance is population variance (the sum of squared deviations divided by the number of values). Inputs must be non-empty lists or tuples containing only finite integers and floats. Results are returned as floats; invalid values and numeric overflow produce runtime errors.
+
 ## Host-provided AI integration
 
 Mosh exposes an optional ai namespace backed by a host-supplied Rust provider. It does not bundle a model, API key, cloud service, or network transport. Without a configured provider, ai.text.is_available() and ai.embeddings.is_available() return false, and generation returns AI_UNAVAILABLE.
