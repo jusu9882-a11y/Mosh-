@@ -36,26 +36,26 @@ impl AndroidBackend {
 
     fn call_string(&self, module: &str, method: &str) -> Result<String, DeviceError> {
         let mut env = self.vm.attach_current_thread()
-            .map_err(|error| jni_error(method, error))?;
+            .map_err(|error| jni_error(module, method, error))?;
         let value = env.call_method(
             self.host.as_obj(),
             method,
             "()Ljava/lang/String;",
             &[],
-        ).map_err(|error| jni_error(method, error))?.l()
-            .map_err(|error| jni_error(method, error))?;
+        ).map_err(|error| jni_error(module, method, error))?.l()
+            .map_err(|error| jni_error(module, method, error))?;
         if value.is_null() {
             return Err(DeviceError::new(
                 DeviceErrorCode::NotAvailable,
-                "device.battery",
+                module,
                 method,
-                "Android host returned a null battery response",
+                "Android host returned a null response",
                 true,
             ));
         }
         let value = JString::from(value);
         let value: String = env.get_string(&value)
-            .map_err(|error| jni_error(method, error))?
+            .map_err(|error| jni_error(module, method, error))?
             .into();
         Ok(value)
     }
