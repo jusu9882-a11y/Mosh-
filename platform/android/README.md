@@ -7,7 +7,7 @@ This directory contains the Kotlin owner wrapper for the Rust Mosh runtime and a
 Requirements:
 - JDK 17
 - Android SDK platform 35 and Android build tools
-- Gradle 8.11.1 (the CI workflow uses this version)
+- Gradle 8.11.1 (the CI workflow uses this version)\n- Android NDK 27.2.12479018\n- Rust stable and cargo-ndk
 
 From this directory:
 
@@ -15,7 +15,7 @@ From this directory:
 gradle :mosh-android:assembleDebug
 ~~~
 
-The library module compiles the Kotlin sources in `src/main/kotlin` and declares CameraX 1.7.0. The merged library manifest requests the CAMERA permission and declares camera hardware as optional, so apps without a camera can still install the library.
+The library module compiles the Kotlin sources in `src/main/kotlin`, declares CameraX 1.7.0, and packages the Rust `libmoshc.so` libraries for all three configured ABIs. The merged library manifest requests the CAMERA permission and declares camera hardware as optional, so apps without a camera can still install the library.
 
 ## Build the Android native Mosh library
 
@@ -24,16 +24,16 @@ Requirements:
 - Rust Android target installed for each ABI being packaged.
 - cargo-ndk installed.
 
-For a 64-bit ARM Android device:
+The Gradle module packages three ABIs: `arm64-v8a`, `armeabi-v7a`, and `x86_64`. Build all three native libraries before assembling the Android AAR:
 
 ~~~sh
-rustup target add aarch64-linux-android
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 cd compiler
-cargo ndk -t arm64-v8a -o ../platform/android/src/main/jniLibs build --release --lib
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../platform/android/src/main/jniLibs build --release --lib
 ~~~
 
-The expected output is placed under `platform/android/src/main/jniLibs/arm64-v8a/libmoshc.so`. Build additional ABI directories only for targets that the host application actually supports.
+The Gradle module consumes `platform/android/src/main/jniLibs` and fails its pre-build check if any ABI library is missing. The Android CI workflow cross-compiles these native libraries before assembling the AAR.
 
 ## Use the Mosh runtime
 
@@ -96,7 +96,7 @@ Use `detachCamera()` when the host no longer needs camera access but wants to ke
 - Android framework battery telemetry is available through `AndroidDeviceHost` and the JNI backend.
 - The default Rust backend reads Linux/Android procfs/sysfs memory, CPU, and storage telemetry where the process has access.
 - Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, and other hardware adapters are not implemented yet.
-- The Gradle CI job compiles the Android library, but it does not perform Android NDK cross-compilation, create an APK, or run on a physical device. Those validations remain necessary before claiming device-level operation.
+- The Android CI job cross-compiles the Rust runtime for the three packaged ABIs and assembles the Android library AAR. It does not install the AAR on a physical device; camera permissions, BatteryManager telemetry, and native loading still require device-level validation.
 
 ### Using camera frames from Mosh source
 
