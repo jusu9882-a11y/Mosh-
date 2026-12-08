@@ -258,7 +258,7 @@ impl Analyzer {
     fn expression(&mut self, expression: &Expr) {
         match expression {
             Expr::Identifier { name, span } => {
-                if name != "device" && self.lookup(name).is_none() {
+                if name != "device" && name != "std" && self.lookup(name).is_none() {
                     self.error(format!("use of undefined name '{name}'"), *span);
                 }
             }
