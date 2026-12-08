@@ -1353,6 +1353,12 @@ mod tests {
     }
 
     #[test]
+    fn network_and_web_namespace_calls_pass_static_name_and_type_analysis() {
+        assert!(checked("let addresses = net.dns.resolve(\"localhost\", 80)\\nprint(addresses)\\n").is_ok());
+        assert!(checked("let response = web.http.get(\"http://localhost/\", 1000)\\nprint(response)\\n").is_ok());
+    }
+
+    #[test]
     fn namespaced_standard_library_calls_are_type_checked_as_builtins() {
         assert!(checked("let title = std.strings.trim(\"  mosh  \")\nprint(std.strings.upper(title))\n").is_ok());
         assert!(checked("let numbers = std.collections.range(1, 5)\nstd.collections.push(numbers, 5)\nprint(std.collections.sum(numbers))\n").is_ok());
