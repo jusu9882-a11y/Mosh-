@@ -1343,12 +1343,11 @@ mod tests {
 
     #[test]
     fn namespaced_standard_library_calls_are_type_checked_as_builtins() {
-        assert!(checked("let title = std.strings.trim(\"  mosh  \")\\nprint(std.strings.upper(title))\\n").is_ok());
-        assert!(checked("let numbers = std.collections.range(1, 5)\\nstd.collections.push(numbers, 5)\\nprint(std.collections.sum(numbers))\\n").is_ok());
-        assert!(checked("print(std.math.pow(2, 8))\\nprint(std.math.sqrt(81))\\n").is_ok());
-        assert!(checked("std.math.sqrt(\"not a number\")\\n").is_err());
+        assert!(checked("let title = std.strings.trim(\"  mosh  \")\nprint(std.strings.upper(title))\n").is_ok());
+        assert!(checked("let numbers = std.collections.range(1, 5)\nstd.collections.push(numbers, 5)\nprint(std.collections.sum(numbers))\n").is_ok());
+        assert!(checked("print(std.math.pow(2, 8))\nprint(std.math.sqrt(81))\n").is_ok());
+        assert!(checked("std.math.sqrt(\"not a number\")\n").is_err());
     }
-
     #[test]
     fn accepts_device_namespace_calls_as_host_resolved_values() {
         let tokens = crate::lexer::tokenize("device.camera.is_supported()\n").unwrap();
