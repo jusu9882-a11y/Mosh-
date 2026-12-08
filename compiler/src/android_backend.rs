@@ -31,7 +31,7 @@ impl AndroidBackend {
             .map_err(|error| jni_error(module, method, error))?;
         let value = env.call_method(self.host.as_obj(), method, "()Z", &[])
             .map_err(|error| jni_error(module, method, error))?;
-        value.z().map_err(|error| jni_error(method, error))
+        value.z().map_err(|error| jni_error(module, method, error))
     }
 
     fn call_string(&self, module: &str, method: &str) -> Result<String, DeviceError> {
