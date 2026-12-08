@@ -5,6 +5,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Narrow Android framework adapter used by the Rust JNI backend.
@@ -15,6 +19,8 @@ class AndroidDeviceHost(context: Context) {
     private val appContext = context.applicationContext
     private val batteryManager =
         appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+    private val sensorManager =
+        appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
 
     fun batterySupported(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && batteryManager != null
@@ -26,6 +32,31 @@ class AndroidDeviceHost(context: Context) {
         val intent = batteryIntent() ?: return false
         return intent.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) &&
             intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) >= 0
+    }
+
+    /** Sensor inventory is hardware metadata and does not require a runtime permission. */
+    fun sensorsSupported(): Boolean = sensorManager != null
+
+    fun sensorsAvailable(): Boolean =
+        sensorManager?.getSensorList(Sensor.TYPE_ALL)?.isNotEmpty() == true
+
+    fun sensorList(): String {
+        val sensors = sensorManager?.getSensorList(Sensor.TYPE_ALL).orEmpty()
+            .sortedWith(compareBy<Sensor> { it.type }.thenBy { it.name })
+        val result = JSONArray()
+        for (sensor in sensors) {
+            val item = JSONObject()
+            item.put("type", sensor.type)
+            item.put("name", sensor.name)
+            item.put("vendor", sensor.vendor)
+            item.put("version", sensor.version)
+            item.put("max_range", sensor.maximumRange.toDouble())
+            item.put("resolution", sensor.resolution.toDouble())
+            item.put("power_ma", sensor.power.toDouble())
+            item.put("wake_up", sensor.isWakeUpSensor)
+            result.put(item)
+        }
+        return result.toString()
     }
 
     fun batteryData(): String {
