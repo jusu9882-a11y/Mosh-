@@ -20,4 +20,4 @@ pub mod semantic;
 pub mod source_ownership;
 pub mod typecheck;
 
-pub use interpreter::{Interpreter, RuntimeError, Value};
+pub use interpreter::{Interpreter, RuntimeError, RuntimeErrorCode, Value};
