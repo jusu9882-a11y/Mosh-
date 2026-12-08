@@ -2728,6 +2728,48 @@ message
         assert!(matches!(status.borrow().get("limitations"), Some(Value::List(_))));
     }
 
+    #[derive(Debug)]
+    struct SensorInventoryBackend;
+
+    impl crate::device::DeviceBackend for SensorInventoryBackend {
+        fn platform(&self) -> crate::device::Platform { crate::device::Platform::Android }
+        fn capability(&self, module: &str) -> crate::device::Capability {
+            if module == "device.sensors" {
+                crate::device::Capability {
+                    module: module.into(), platform: crate::device::Platform::Android, supported: true, available: true,
+                    permission: crate::device::PermissionState::NotRequired,
+                    features: vec!["sensor_inventory".into()], limitations: Vec::new(),
+                }
+            } else {
+                crate::device::Capability::unsupported(module, crate::device::Platform::Android, "not provided")
+            }
+        }
+        fn permission_state(&self, _module: &str) -> Result<crate::device::PermissionState, crate::device::DeviceError> {
+            Ok(crate::device::PermissionState::NotRequired)
+        }
+        fn request_permission(&self, _module: &str) -> Result<crate::device::PermissionState, crate::device::DeviceError> {
+            Ok(crate::device::PermissionState::NotRequired)
+        }
+        fn read_sensors(&self) -> Result<Vec<crate::device::SensorInfo>, crate::device::DeviceError> {
+            Ok(vec![crate::device::SensorInfo {
+                sensor_type: 1, name: "Accelerometer".into(), vendor: "Example".into(), version: 1,
+                max_range: 39.2, resolution: 0.01, power_ma: 0.2, wake_up: false,
+            }])
+        }
+    }
+
+    #[test]
+    fn device_sensors_list_returns_host_inventory_as_mosh_values() {
+        let mut interpreter = Interpreter::with_device_backend(Arc::new(SensorInventoryBackend));
+        let program = parse(&tokenize("device.sensors.list()\\n").unwrap()).unwrap();
+        let result = interpreter.execute(&program).unwrap();
+        let Value::List(sensors) = result else { panic!("expected sensor list"); };
+        assert_eq!(sensors.borrow().len(), 1);
+        let Value::Dict(sensor) = &sensors.borrow()[0] else { panic!("expected sensor dictionary"); };
+        assert_eq!(sensor.borrow().get("name"), Some(&Value::String("Accelerometer".into())));
+        assert_eq!(sensor.borrow().get("type"), Some(&Value::Integer(1)));
+    }
+
     #[test]
     fn device_namespace_rejects_unknown_methods_and_arguments() {
         assert!(run("device.camera.unknown_method()\n").unwrap_err().message.contains("no method"));
