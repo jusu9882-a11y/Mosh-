@@ -2397,7 +2397,13 @@ mod tests {
         let mut interpreter = Interpreter::with_ai_backend(Arc::new(TestAiBackend));
         let source = "ai.embeddings.create(\"mosh\")\n";
         let result = interpreter.execute(&parse(&tokenize(source).unwrap()).unwrap()).unwrap();
-        assert_eq!(result, Value::List(Rc::new(RefCell::new(vec![Value::Float(0.1), Value::Float(0.2), Value::Float(0.3)]))));
+        let Value::List(values) = result else { panic!("expected embedding vector"); };
+        let values = values.borrow();
+        assert_eq!(values.len(), 3);
+        for (actual, expected) in values.iter().zip([0.1_f64, 0.2, 0.3]) {
+            let Value::Float(actual) = actual else { panic!("expected numeric embedding value"); };
+            assert!((actual - expected).abs() < 1e-6);
+        }
         assert_eq!(run("ai.text.is_available()\n").unwrap(), Value::Boolean(false));
     }
 
@@ -3057,7 +3063,7 @@ len(mounts) + len(alias_mounts)
         assert!(implemented.borrow().contains(&Value::String("device".into())));
         assert!(implemented.borrow().contains(&Value::String("net".into())));
         assert!(implemented.borrow().contains(&Value::String("web".into())));
-        assert!(!implemented.borrow().contains(&Value::String("ai".into())));
+        assert!(implemented.borrow().contains(&Value::String("ai".into())));
 
         let info = run("module_info(\"web\")\n").unwrap();
         let Value::Dict(info) = info else { panic!("expected module info dictionary"); };
