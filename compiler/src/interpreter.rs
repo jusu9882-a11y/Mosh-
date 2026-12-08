@@ -2810,11 +2810,13 @@ len(mounts) + len(alias_mounts)
         let Value::List(implemented) = implemented else { panic!("expected implemented namespace list"); };
         assert!(implemented.borrow().contains(&Value::String("std".into())));
         assert!(implemented.borrow().contains(&Value::String("device".into())));
+        assert!(implemented.borrow().contains(&Value::String("net".into())));
+        assert!(implemented.borrow().contains(&Value::String("web".into())));
         assert!(!implemented.borrow().contains(&Value::String("ai".into())));
 
         let info = run("module_info(\"web\")\n").unwrap();
         let Value::Dict(info) = info else { panic!("expected module info dictionary"); };
-        assert_eq!(info.borrow().get("implemented"), Some(&Value::Boolean(false)));
+        assert_eq!(info.borrow().get("implemented"), Some(&Value::Boolean(true)));
         assert_eq!(info.borrow().get("namespace"), Some(&Value::String("web".into())));
     }
 
