@@ -147,17 +147,29 @@ impl DeviceBackend for AndroidBackend {
     }
 
     fn capability(&self, module: &str) -> Capability {
-        if module == "device.sensors" {
-            let supported = self.call_bool(module, "sensorsSupported").unwrap_or(false);
+        if matches!(module, "device.sensors" | "device.wifi" | "device.nfc") {
+            let (supported_method, available_method, features, limitations): (&str, &str, Vec<&str>, Vec<&str>) = match module {
+                "device.sensors" => ("sensorsSupported", "sensorsAvailable",
+                    vec!["sensor_inventory", "sensor_type", "vendor", "range", "resolution", "power", "wake_up"],
+                    vec!["inventory only; live sensor event streams are not implemented"]),
+                "device.wifi" => ("wifiSupported", "wifiAvailable",
+                    vec!["hardware_present", "active_wifi_transport"],
+                    vec!["reports active Wi-Fi transport only; scanning, joining, and hotspot control are not implemented"]),
+                "device.nfc" => ("nfcSupported", "nfcAvailable",
+                    vec!["hardware_present", "enabled"],
+                    vec!["reports NFC hardware and enabled state only; tag reading and emulation are not implemented"]),
+                _ => unreachable!(),
+            };
+            let supported = self.call_bool(module, supported_method).unwrap_or(false);
             if !supported {
-                return Capability::unsupported(module, Platform::Android, "Android SensorManager is not available from the host");
+                return Capability::unsupported(module, Platform::Android, format!("Android host does not expose {module}"));
             }
-            let available = self.call_bool(module, "sensorsAvailable").unwrap_or(false);
+            let available = self.call_bool(module, available_method).unwrap_or(false);
             return Capability {
                 module: module.into(), platform: Platform::Android, supported: true, available,
                 permission: PermissionState::NotRequired,
-                features: vec!["sensor_inventory".into(), "sensor_type".into(), "vendor".into(), "range".into(), "resolution".into(), "power".into(), "wake_up".into()],
-                limitations: Vec::new(),
+                features: features.into_iter().map(str::to_owned).collect(),
+                limitations: limitations.into_iter().map(str::to_owned).collect(),
             };
         }
         if module != "device.battery" {
