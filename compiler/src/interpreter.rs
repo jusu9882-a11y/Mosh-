@@ -7,7 +7,9 @@ use crate::module_registry::ModuleRegistry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
 use std::fs;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -32,6 +34,12 @@ pub enum Value {
     StdRoot,
     StdModule(String),
     StdFunction(String, String),
+    NetRoot,
+    NetModule(String),
+    NetFunction(String, String),
+    WebRoot,
+    WebModule(String),
+    WebFunction(String, String),
     Nil,
 }
 
@@ -136,6 +144,12 @@ impl fmt::Display for Value {
             Self::StdRoot => write!(f, "<std namespace>"),
             Self::StdModule(name) => write!(f, "<std module {name}>"),
             Self::StdFunction(module, name) => write!(f, "<std function {module}.{name}>"),
+            Self::NetRoot => write!(f, "<net namespace>"),
+            Self::NetModule(name) => write!(f, "<net module {name}>"),
+            Self::NetFunction(module, name) => write!(f, "<net function {module}.{name}>"),
+            Self::WebRoot => write!(f, "<web namespace>"),
+            Self::WebModule(name) => write!(f, "<web module {name}>"),
+            Self::WebFunction(module, name) => write!(f, "<web function {module}.{name}>"),
             Self::Nil => write!(f, "nil"),
         }
     }
@@ -160,7 +174,7 @@ impl RuntimeErrorCode {
             Self::Runtime => "RUNTIME_ERROR",
             Self::MathDivisionByZero => "MATH_DIVISION_BY_ZERO",
             Self::MathOverflow => "MATH_OVERFLOW",
-            Self::Json => "JSON_ERROR",
+            Self::Json => "JSON_ERROR",\n            Self::Network => "NETWORK_ERROR",\n            Self::NetworkTimeout => "NETWORK_TIMEOUT",\n            Self::HttpTlsUnavailable => "HTTP_TLS_UNAVAILABLE",
         }
     }
 }
@@ -250,9 +264,9 @@ fn runtime_type_name(value: &Value) -> &'static str {
         Value::Reference(_, _) => "Reference",
         Value::Nil => "Unit",
         Value::Module(_) => "Module",
-        Value::FunctionRef(_, _) | Value::DeviceFunction(_, _) | Value::StdFunction(_, _) => "Function",
-        Value::DeviceRoot | Value::StdRoot => "Namespace",
-        Value::DeviceModule(_) | Value::StdModule(_) => "Module",
+        Value::FunctionRef(_, _) | Value::DeviceFunction(_, _) | Value::StdFunction(_, _) | Value::NetFunction(_, _) | Value::WebFunction(_, _) => "Function",
+        Value::DeviceRoot | Value::StdRoot | Value::NetRoot | Value::WebRoot => "Namespace",
+        Value::DeviceModule(_) | Value::StdModule(_) | Value::NetModule(_) | Value::WebModule(_) => "Module",
     }
 }
 
@@ -765,7 +779,7 @@ impl Interpreter {
                 for scope in self.scopes.iter().rev() {
                     if let Some(binding) = scope.get(name) { return Ok(binding.value.borrow().clone()); }
                 }
-                if name == "device" { Ok(Value::DeviceRoot) } else if name == "std" { Ok(Value::StdRoot) } else { Err(self.error(&format!("undefined variable '{name}'"), *span)) }
+                if name == "device" { Ok(Value::DeviceRoot) } else if name == "std" { Ok(Value::StdRoot) } else if name == "net" { Ok(Value::NetRoot) } else if name == "web" { Ok(Value::WebRoot) } else { Err(self.error(&format!("undefined variable '{name}'"), *span)) }
             }
             Expr::Unary { operator, operand, span } => {
                 let value = self.eval(operand)?;
@@ -802,6 +816,14 @@ impl Interpreter {
                             let values = Self::plain_call_values(args, *span, self)?;
                             self.call_std(&module, &name, values, *span)
                         },
+                        Value::NetFunction(module, name) => {
+                            let values = Self::plain_call_values(args, *span, self)?;
+                            self.call_net(&module, &name, values, *span)
+                        },
+                        Value::WebFunction(module, name) => {
+                            let values = Self::plain_call_values(args, *span, self)?;
+                            self.call_web(&module, &name, values, *span)
+                        },
                         _ => Err(self.error("expression is not callable", *span)),
                     }
                 }
@@ -821,6 +843,27 @@ impl Interpreter {
                     Value::DeviceRoot => Ok(Value::DeviceModule(name.clone())),
                     Value::StdRoot if ["json", "time", "env", "paths", "files", "strings", "collections", "math"].contains(&name.as_str()) => Ok(Value::StdModule(name.clone())),
                     Value::StdRoot => Err(self.error(&format!("std has no module '{name}'"), *span)),
+                    Value::NetRoot if name == "tcp" || name == "dns" => Ok(Value::NetModule(name.clone())),
+                    Value::NetRoot => Err(self.error(&format!("net has no module '{name}'"), *span)),
+                    Value::NetModule(module) => {
+                        let allowed: &[&str] = match module.as_str() {
+                            "tcp" => &["request"],
+                            "dns" => &["resolve"],
+                            _ => &[],
+                        };
+                        if allowed.contains(&name.as_str()) { Ok(Value::NetFunction(module, name.clone())) }
+                        else { Err(self.error(&format!("net.{module} has no function '{name}'"), *span)) }
+                    }
+                    Value::WebRoot if name == "http" => Ok(Value::WebModule(name.clone())),
+                    Value::WebRoot => Err(self.error(&format!("web has no module '{name}'"), *span)),
+                    Value::WebModule(module) => {
+                        let allowed: &[&str] = match module.as_str() {
+                            "http" => &["get"],
+                            _ => &[],
+                        };
+                        if allowed.contains(&name.as_str()) { Ok(Value::WebFunction(module, name.clone())) }
+                        else { Err(self.error(&format!("web.{module} has no function '{name}'"), *span)) }
+                    }
                     Value::StdModule(module) => {
                         let allowed: &[&str] = match module.as_str() {
                             "json" => &["encode", "decode", "stringify", "parse"],
@@ -1156,7 +1199,9 @@ impl Interpreter {
                     Value::List(_) => "list", Value::Dict(_) => "dict",
                     Value::Tuple(_) => "tuple", Value::Reference(_, _) => "reference", Value::Module(_) => "module",
                     Value::FunctionRef(_, _) => "function", Value::DeviceRoot => "device_namespace",
-                    Value::DeviceModule(_) => "device_module", Value::DeviceFunction(_, _) => "function", Value::StdRoot => "module_namespace", Value::StdModule(_) => "module", Value::StdFunction(_, _) => "function", Value::Nil => "nil",
+                    Value::DeviceModule(_) => "device_module", Value::DeviceFunction(_, _) => "function", Value::StdRoot => "module_namespace", Value::StdModule(_) => "module", Value::StdFunction(_, _) => "function",
+                    Value::NetRoot | Value::WebRoot => "module_namespace", Value::NetModule(_) | Value::WebModule(_) => "module",
+                    Value::NetFunction(_, _) | Value::WebFunction(_, _) => "function", Value::Nil => "nil",
                 };
                 Ok(Value::String(kind.to_owned()))
             }
@@ -1595,7 +1640,7 @@ impl Interpreter {
             Value::Dict(v) => !v.borrow().is_empty(),
             Value::Tuple(v) => !v.is_empty(),
             Value::Reference(reference, _) => reference.upgrade().is_some_and(|cell| self.truthy(&cell.borrow())),
-            Value::Module(_) | Value::FunctionRef(_, _) | Value::DeviceRoot | Value::DeviceModule(_) | Value::DeviceFunction(_, _) | Value::StdRoot | Value::StdModule(_) | Value::StdFunction(_, _) => true,
+            Value::Module(_) | Value::FunctionRef(_, _) | Value::DeviceRoot | Value::DeviceModule(_) | Value::DeviceFunction(_, _) | Value::StdRoot | Value::StdModule(_) | Value::StdFunction(_, _) | Value::NetRoot | Value::NetModule(_) | Value::NetFunction(_, _) | Value::WebRoot | Value::WebModule(_) | Value::WebFunction(_, _) => true,
             Value::Nil => false,
         }
     }
