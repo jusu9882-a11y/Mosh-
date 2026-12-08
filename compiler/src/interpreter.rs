@@ -2478,6 +2478,14 @@ mod tests {
     }
 
     #[test]
+    fn assert_builtin_accepts_true_and_reports_false_with_message() {
+        assert_eq!(run("assert(1 == 1)\n").unwrap(), Value::Nil);
+        assert!(run("assert(false)\n").unwrap_err().message.contains("assertion failed"));
+        assert!(run("assert(false, \"expected the flag\")\n").unwrap_err().message.contains("expected the flag"));
+        assert!(run("assert(true, 42)\n").unwrap_err().message.contains("message must be a string"));
+    }
+
+    #[test]
     fn std_stats_computes_descriptive_statistics_for_lists_and_tuples() {
         let mean = run("std.stats.mean([1, 2, 3, 4, 5])\n").unwrap();
         assert_eq!(mean, Value::Float(3.0));
