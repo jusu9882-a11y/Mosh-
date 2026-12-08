@@ -10,7 +10,7 @@ use jni::JavaVM;
 
 use crate::device::{
     BatteryReading, Capability, CpuReading, DeviceBackend, DeviceError, DeviceErrorCode,
-    MemoryReading, PermissionState, Platform, StorageVolume, SysfsBackend,
+    MemoryReading, PermissionState, Platform, SensorInfo, StorageVolume, SysfsBackend,
 };
 
 pub struct AndroidBackend {
@@ -21,20 +21,20 @@ pub struct AndroidBackend {
 
 impl AndroidBackend {
     pub fn new(env: &mut jni::JNIEnv<'_>, host: &JObject<'_>) -> Result<Self, DeviceError> {
-        let vm = env.get_java_vm().map_err(|error| jni_error("get_java_vm", error))?;
-        let host = env.new_global_ref(host).map_err(|error| jni_error("new_global_ref", error))?;
+        let vm = env.get_java_vm().map_err(|error| jni_error("device.battery", "get_java_vm", error))?;
+        let host = env.new_global_ref(host).map_err(|error| jni_error("device.battery", "new_global_ref", error))?;
         Ok(Self { vm, host, sysfs: SysfsBackend::system() })
     }
 
-    fn call_bool(&self, method: &str) -> Result<bool, DeviceError> {
+    fn call_bool(&self, module: &str, method: &str) -> Result<bool, DeviceError> {
         let mut env = self.vm.attach_current_thread()
-            .map_err(|error| jni_error(method, error))?;
+            .map_err(|error| jni_error(module, method, error))?;
         let value = env.call_method(self.host.as_obj(), method, "()Z", &[])
             .map_err(|error| jni_error(method, error))?;
         value.z().map_err(|error| jni_error(method, error))
     }
 
-    fn call_string(&self, method: &str) -> Result<String, DeviceError> {
+    fn call_string(&self, module: &str, method: &str) -> Result<String, DeviceError> {
         let mut env = self.vm.attach_current_thread()
             .map_err(|error| jni_error(method, error))?;
         let value = env.call_method(
@@ -61,7 +61,7 @@ impl AndroidBackend {
     }
 }
 
-fn jni_error(operation: &str, error: impl std::fmt::Display) -> DeviceError {
+fn jni_error(module: &str, operation: &str, error: impl std::fmt::Display) -> DeviceError {
     DeviceError::new(
         DeviceErrorCode::OsError,
         "device.battery",
@@ -69,6 +69,33 @@ fn jni_error(operation: &str, error: impl std::fmt::Display) -> DeviceError {
         format!("Android JNI host callback failed: {error}"),
         true,
     )
+}
+
+fn parse_sensor_list(data: &str) -> Result<Vec<SensorInfo>, DeviceError> {
+    let json: serde_json::Value = serde_json::from_str(data).map_err(|error| {
+        DeviceError::new(DeviceErrorCode::OsError, "device.sensors", "list", format!("Android returned invalid sensor JSON: {error}"), false)
+    })?;
+    let entries = json.as_array().ok_or_else(|| DeviceError::new(
+        DeviceErrorCode::OsError, "device.sensors", "list", "Android sensor inventory must be a JSON array", false
+    ))?;
+    let mut sensors = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let field = |name: &str| entry.get(name);
+        let sensor_type = field("type").and_then(serde_json::Value::as_i64)
+            .and_then(|value| i32::try_from(value).ok())
+            .ok_or_else(|| DeviceError::new(DeviceErrorCode::OsError, "device.sensors", "list", "sensor type is missing or out of range", false))?;
+        let name = field("name").and_then(serde_json::Value::as_str).filter(|value| !value.is_empty())
+            .ok_or_else(|| DeviceError::new(DeviceErrorCode::OsError, "device.sensors", "list", "sensor name is missing", false))?.to_owned();
+        let vendor = field("vendor").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let version = field("version").and_then(serde_json::Value::as_i64).and_then(|value| i32::try_from(value).ok()).unwrap_or(0);
+        let number = |key: &str| field(key).and_then(serde_json::Value::as_f64).filter(|value| value.is_finite() && *value >= 0.0);
+        let max_range = number("max_range").ok_or_else(|| DeviceError::new(DeviceErrorCode::OsError, "device.sensors", "list", "sensor max_range is missing or invalid", false))?;
+        let resolution = number("resolution").ok_or_else(|| DeviceError::new(DeviceErrorCode::OsError, "device.sensors", "list", "sensor resolution is missing or invalid", false))?;
+        let power_ma = number("power_ma").ok_or_else(|| DeviceError::new(DeviceErrorCode::OsError, "device.sensors", "list", "sensor power_ma is missing or invalid", false))?;
+        let wake_up = field("wake_up").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        sensors.push(SensorInfo { sensor_type, name, vendor, version, max_range, resolution, power_ma, wake_up });
+    }
+    Ok(sensors)
 }
 
 fn parse_battery_data(data: &str) -> Result<BatteryReading, DeviceError> {
@@ -120,10 +147,23 @@ impl DeviceBackend for AndroidBackend {
     }
 
     fn capability(&self, module: &str) -> Capability {
+        if module == "device.sensors" {
+            let supported = self.call_bool(module, "sensorsSupported").unwrap_or(false);
+            if !supported {
+                return Capability::unsupported(module, Platform::Android, "Android SensorManager is not available from the host");
+            }
+            let available = self.call_bool(module, "sensorsAvailable").unwrap_or(false);
+            return Capability {
+                module: module.into(), platform: Platform::Android, supported: true, available,
+                permission: PermissionState::NotRequired,
+                features: vec!["sensor_inventory".into(), "sensor_type".into(), "vendor".into(), "range".into(), "resolution".into(), "power".into(), "wake_up".into()],
+                limitations: Vec::new(),
+            };
+        }
         if module != "device.battery" {
             return self.sysfs.capability(module);
         }
-        let supported = self.call_bool("batterySupported").unwrap_or(false);
+        let supported = self.call_bool("device.battery", "batterySupported").unwrap_or(false);
         if !supported {
             return Capability::unsupported(
                 module,
@@ -131,7 +171,7 @@ impl DeviceBackend for AndroidBackend {
                 "Android BatteryManager is not available from the host",
             );
         }
-        let available = self.call_bool("batteryAvailable").unwrap_or(false);
+        let available = self.call_bool("device.battery", "batteryAvailable").unwrap_or(false);
         Capability {
             module: module.into(),
             platform: Platform::Android,
@@ -151,6 +191,10 @@ impl DeviceBackend for AndroidBackend {
     }
 
     fn permission_state(&self, module: &str) -> Result<PermissionState, DeviceError> {
+        if module == "device.sensors" {
+            if !self.capability(module).supported { return Err(DeviceError::unsupported(module, "permission_state")); }
+            return Ok(PermissionState::NotRequired);
+        }
         if module != "device.battery" {
             return self.sysfs.permission_state(module);
         }
@@ -161,6 +205,10 @@ impl DeviceBackend for AndroidBackend {
     }
 
     fn request_permission(&self, module: &str) -> Result<PermissionState, DeviceError> {
+        if module == "device.sensors" {
+            if !self.capability(module).supported { return Err(DeviceError::unsupported(module, "request_permission")); }
+            return Ok(PermissionState::NotRequired);
+        }
         if module != "device.battery" {
             return self.sysfs.request_permission(module);
         }
@@ -182,8 +230,15 @@ impl DeviceBackend for AndroidBackend {
         self.sysfs.read_storage_volumes()
     }
 
+    fn read_sensors(&self) -> Result<Vec<SensorInfo>, DeviceError> {
+        if !self.call_bool("device.sensors", "sensorsAvailable")? {
+            return Err(DeviceError::new(DeviceErrorCode::NotAvailable, "device.sensors", "list", "Android reports no available hardware sensors", false));
+        }
+        parse_sensor_list(&self.call_string("device.sensors", "sensorList")?)
+    }
+
     fn read_battery(&self) -> Result<BatteryReading, DeviceError> {
-        if !self.call_bool("batteryAvailable")? {
+        if !self.call_bool("device.battery", "batteryAvailable")? {
             return Err(DeviceError::new(
                 DeviceErrorCode::NotAvailable,
                 "device.battery",
@@ -192,7 +247,7 @@ impl DeviceBackend for AndroidBackend {
                 true,
             ));
         }
-        parse_battery_data(&self.call_string("batteryData")?)
+        parse_battery_data(&self.call_string("device.battery", "batteryData")?)
     }
 }
 
