@@ -272,6 +272,7 @@ pub struct Interpreter {
     import_stack: Rc<RefCell<Vec<PathBuf>>>,
     device_registry: DeviceRegistry,
     module_registry: ModuleRegistry,
+    ai_registry: AiRegistry,
     camera_frame: Arc<Mutex<Option<LumaFrame>>>,
 }
 
