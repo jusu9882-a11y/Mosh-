@@ -257,6 +257,21 @@ fn parameter_origin_index(
     }
 }
 
+fn std_module_builtin_call(expression: &Expr) -> Option<&str> {
+    let Expr::Member { object, name: function, .. } = expression else { return None; };
+    let Expr::Member { object: root, name: module, .. } = object.as_ref() else { return None; };
+    if !matches!(root.as_ref(), Expr::Identifier { name, .. } if name == "std") {
+        return None;
+    }
+    let allowed = match module.as_str() {
+        "strings" => matches!(function.as_str(), "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join"),
+        "collections" => matches!(function.as_str(), "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "range" | "sum"),
+        "math" => matches!(function.as_str(), "abs" | "sqrt" | "floor" | "ceil" | "round" | "pow" | "min" | "max"),
+        _ => false,
+    };
+    allowed.then_some(function.as_str())
+}
+
 impl Analyzer {
     fn close_scope(&mut self, span: Span) {
         let roots = self.binding_ids.last().map(|bindings| {
@@ -438,13 +453,14 @@ impl Analyzer {
             Expr::Binary { left, right, .. } => { self.read_expression(left); self.read_expression(right); }
             Expr::Call { callee, arguments, span, .. } => {
                 self.read_expression(callee);
-                let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name));
+                let builtin = matches!(callee.as_ref(), Expr::Identifier { name, .. } if crate::builtins::is_builtin(name))
+                    || std_module_builtin_call(callee).is_some();
                 let mut active_borrows = Vec::new();
                 let mut active_origins: Vec<(ReferenceOrigin, Span)> = Vec::new();
                 let mutating_collection_builtin = matches!(
                     callee.as_ref(),
                     Expr::Identifier { name, .. } if matches!(name.as_str(), "push" | "pop" | "remove")
-                );
+                ) || matches!(std_module_builtin_call(callee), Some("push" | "pop" | "remove"));
                 for (argument_index, argument) in arguments.iter().enumerate() {
                     if builtin {
                         if mutating_collection_builtin && argument_index == 0 {
@@ -825,6 +841,11 @@ mod tests {
     #[test]
     fn mutable_reference_parameter_can_be_reborrowed_exclusively() {
         assert!(check("function increment(value: Int):\n    value = value + 1\nfunction twice(value: Int):\n    increment(&mut value)\n    increment(&mut value)\nmut count = 5\ntwice(&mut count)\n").is_ok());
+    }
+
+    #[test]
+    fn namespaced_collection_mutators_take_temporary_exclusive_access() {
+        assert!(check("let items = [1]\\nstd.collections.push(items, 2)\\nstd.collections.pop(items)\\nstd.collections.remove(items, 0)\\n").is_ok());
     }
 
     #[test]
