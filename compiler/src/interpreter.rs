@@ -2720,6 +2720,9 @@ message
     fn exposes_device_namespace_without_claiming_unregistered_hardware() {
         assert_eq!(run("device.camera.is_supported()\n").unwrap(), Value::Boolean(false));
         assert_eq!(run("device.wifi_direct.is_available()\n").unwrap(), Value::Boolean(false));
+        assert_eq!(run("device.sensors.is_supported()\n").unwrap(), Value::Boolean(false));
+        assert_eq!(run("device.wifi.is_supported()\n").unwrap(), Value::Boolean(false));
+        assert_eq!(run("device.nfc.is_supported()\n").unwrap(), Value::Boolean(false));
         assert_eq!(run("device.camera.permission()\n").unwrap(), Value::String("unknown".into()));
         let status = run("device.camera.capabilities()\n").unwrap();
         let Value::Dict(status) = status else { panic!("expected capability dictionary"); };
