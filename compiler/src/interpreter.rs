@@ -877,7 +877,7 @@ impl Interpreter {
             Expr::Member { object, name, span } => {
                 match self.eval(object)? {
                     Value::DeviceRoot => Ok(Value::DeviceModule(name.clone())),
-                    Value::StdRoot if ["json", "time", "env", "paths", "files", "strings", "collections", "math"].contains(&name.as_str()) => Ok(Value::StdModule(name.clone())),
+                    Value::StdRoot if ["json", "time", "env", "paths", "files", "strings", "collections", "math", "stats"].contains(&name.as_str()) => Ok(Value::StdModule(name.clone())),
                     Value::StdRoot => Err(self.error(&format!("std has no module '{name}'"), *span)),
                     Value::NetRoot if name == "tcp" || name == "dns" => Ok(Value::NetModule(name.clone())),
                     Value::NetRoot => Err(self.error(&format!("net has no module '{name}'"), *span)),
@@ -921,6 +921,7 @@ impl Interpreter {
                             "strings" => &["upper", "lower", "trim", "trim_start", "trim_end", "contains", "starts_with", "ends_with", "replace", "split", "join"],
                             "collections" => &["len", "push", "pop", "keys", "has_key", "remove", "values", "sorted", "reverse", "range", "sum"],
                             "math" => &["abs", "sqrt", "floor", "ceil", "round", "pow", "min", "max"],
+                            "stats" => &["mean", "median", "variance", "standard_deviation"],
                             _ => &[],
                         };
                         if allowed.contains(&name.as_str()) { Ok(Value::StdFunction(module, name.clone())) }
@@ -1922,6 +1923,51 @@ impl Interpreter {
         }
     }
 
+    fn call_stats(&self, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
+        if args.len() != 1 {
+            return Err(self.error(&format!("std.stats.{name}() expects exactly one list or tuple"), span));
+        }
+        let values: Vec<f64> = match &args[0] {
+            Value::List(items) => items.borrow().iter().map(|value| match value {
+                Value::Integer(number) => Ok(*number as f64),
+                Value::Float(number) if number.is_finite() => Ok(*number),
+                Value::Float(_) => Err(self.error("statistics input must contain only finite numbers", span)),
+                _ => Err(self.error("statistics input must contain only numbers", span)),
+            }).collect::<Result<_, _>>()?,
+            Value::Tuple(items) => items.iter().map(|value| match value {
+                Value::Integer(number) => Ok(*number as f64),
+                Value::Float(number) if number.is_finite() => Ok(*number),
+                Value::Float(_) => Err(self.error("statistics input must contain only finite numbers", span)),
+                _ => Err(self.error("statistics input must contain only numbers", span)),
+            }).collect::<Result<_, _>>()?,
+            _ => return Err(self.error("statistics input must be a list or tuple", span)),
+        };
+        if values.is_empty() {
+            return Err(self.error("statistics input must not be empty", span));
+        }
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let result = match name {
+            "mean" => mean,
+            "median" => {
+                let mut sorted = values.clone();
+                sorted.sort_by(f64::total_cmp);
+                let middle = sorted.len() / 2;
+                if sorted.len() % 2 == 0 {
+                    (sorted[middle - 1] + sorted[middle]) / 2.0
+                } else {
+                    sorted[middle]
+                }
+            }
+            "variance" => values.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / values.len() as f64,
+            "standard_deviation" => (values.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt(),
+            _ => return Err(self.error(&format!("unknown statistics function '{name}'"), span)),
+        };
+        if !result.is_finite() {
+            return Err(self.error("statistics result overflowed the finite numeric range", span));
+        }
+        Ok(Value::Float(result))
+    }
+
     fn call_std(&mut self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match module {
             // Namespaced modules reuse the same tested implementations as the
@@ -1935,6 +1981,7 @@ impl Interpreter {
                 };
                 self.call(builtin, args.into_iter().map(RuntimeArgument::Value).collect(), span)
             }
+            "stats" => self.call_stats(name, args, span),
             _ => self.call_std_io(module, name, args, span),
         }
     }
