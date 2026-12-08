@@ -98,6 +98,16 @@ Start the REPL:
 cargo run --bin mosh
 ```
 
+## Namespaced standard-library modules
+
+The standard library exposes focused namespaces in addition to the top-level convenience built-ins:
+
+- `std.strings`: `upper`, `lower`, `trim`, `trim_start`, `trim_end`, `contains`, `starts_with`, `ends_with`, `replace`, `split`, and `join`.
+- `std.collections`: `len`, `push`, `pop`, `keys`, `has_key`, `remove`, `values`, `sorted`, `reverse`, `range`, and `sum`.
+- `std.math`: `abs`, `sqrt`, `floor`, `ceil`, `round`, `pow`, `min`, and `max`.
+
+These namespaced functions reuse the same runtime implementations and argument validation as their top-level counterparts. See `examples/namespaced_std.mosh` for a runnable example.
+
 ## Standard file module
 
 The `std.files` module exposes real filesystem operations:
