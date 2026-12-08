@@ -1727,10 +1727,9 @@ impl Interpreter {
                         self.error_with_code(RuntimeErrorCode::Network, &format!("TCP response is not valid UTF-8: {error}"), span)
                     });
                 }
-                let error = last_error.map(|error| error.to_string()).unwrap_or_else(|| "no connection endpoint succeeded".into());
-                let code = if last_error.is_some_and(|error| error.kind() == io::ErrorKind::TimedOut) {
-                    RuntimeErrorCode::NetworkTimeout
-                } else { RuntimeErrorCode::Network };
+                let timed_out = last_error.as_ref().is_some_and(|error| error.kind() == io::ErrorKind::TimedOut);
+                let error = last_error.as_ref().map(ToString::to_string).unwrap_or_else(|| "no connection endpoint succeeded".into());
+                let code = if timed_out { RuntimeErrorCode::NetworkTimeout } else { RuntimeErrorCode::Network };
                 Err(self.error_with_code(code, &format!("TCP connection to '{address}' failed: {error}"), span))
             }
             _ => Err(self.error(&format!("unknown network function net.{module}.{name}"), span)),
