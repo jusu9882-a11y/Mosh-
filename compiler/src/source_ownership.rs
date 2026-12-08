@@ -851,6 +851,11 @@ mod tests {
     }
 
     #[test]
+    fn network_calls_borrow_string_arguments_without_moving_them() {
+        assert!(check("let address = \"127.0.0.1:80\"\nlet payload = \"hello\"\nnet.tcp.request(address, payload, 1000)\nprint(address)\nprint(payload)\n").is_ok());
+    }
+
+    #[test]
     fn namespaced_collection_mutators_take_temporary_exclusive_access() {
         assert!(check("let items = [1]\nstd.collections.push(items, 2)\nstd.collections.pop(items)\nstd.collections.remove(items, 0)\n").is_ok());
     }
