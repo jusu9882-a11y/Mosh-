@@ -7,7 +7,7 @@ Mosh currently provides two host integration surfaces:
 1. A Rust library (moshc) that exposes Interpreter and DeviceBackend.
 2. A C ABI shared library (libmoshc.so on Linux/Android, with platform-specific library naming on other targets) with a public header at compiler/include/mosh.h.
 
-The C ABI provides interpreter creation, source evaluation, version retrieval, and owned-string cleanup. It does not yet include JNI/Kotlin, Swift, or Windows-specific binding layers.
+The C ABI provides interpreter creation, source evaluation, version retrieval, camera-frame submission, and owned-string cleanup. Android includes a JNI/Kotlin host wrapper that injects the Android framework device backend and forwards copied CameraX luminance frames.
 
 ## Build
 
@@ -60,7 +60,7 @@ Evaluation returns a JSON object with either ok: true and a string-valued value,
 
 The default C ABI runtime uses the Linux/Android procfs/sysfs backend where available. The Android JNI wrapper injects an Android framework backend for battery telemetry and composes the procfs/sysfs backend for memory, CPU, and storage. Rust hosts can inject a custom DeviceBackend through Interpreter::with_device_backend.
 
-The C ABI currently uses the default backend; a C callback table for custom native device backends is not yet part of the ABI. The Android JNI entry point accepts an AndroidDeviceHost object for battery callbacks. Camera, Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, iOS protected-resource APIs, and Windows WinRT/Win32 APIs still require dedicated bridge implementations and physical-device verification.
+The C ABI currently uses the default backend; a C callback table for custom native device backends is not yet part of the ABI. The Android JNI entry point accepts an AndroidDeviceHost object for battery callbacks. Native evaluation runs semantic name resolution and static type checking before executing source, matching the CLI file runner. Camera, Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, iOS protected-resource APIs, and Windows WinRT/Win32 APIs still require dedicated bridge implementations and physical-device verification.
 
 ## Security
 
