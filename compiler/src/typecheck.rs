@@ -851,6 +851,14 @@ impl Checker {
                 arguments,
                 span,
             } => {
+                if let Some(name) = std_module_builtin_call(callee) {
+                    let synthetic = Expr::Call {
+                        callee: Box::new(Expr::Identifier { name: name.to_owned(), span: expr_span(callee) }),
+                        arguments: arguments.clone(),
+                        span: *span,
+                    };
+                    return self.expression(&synthetic);
+                }
                 if let Expr::Identifier {
                     name,
                     span: callee_span,
@@ -1279,6 +1287,21 @@ fn is_import_member_expression(expression: &Expr, aliases: &HashSet<String>) -> 
     matches!(expression, Expr::Member { object, .. } if is_import_alias_expression(object, aliases))
 }
 
+fn std_module_builtin_call(expression: &Expr) -> Option<&str> {
+    let Expr::Member { object, name: function, .. } = expression else { return None; };
+    let Expr::Member { object: root, name: module, .. } = object.as_ref() else { return None; };
+    if !matches!(root.as_ref(), Expr::Identifier { name, .. } if name == "std") {
+        return None;
+    }
+    let allowed = match module.as_str() {
+        "strings" => matches!(function.as_str(), "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "contains" | "starts_with" | "ends_with" | "replace" | "split" | "join"),
+        "collections" => matches!(function.as_str(), "len" | "push" | "pop" | "keys" | "has_key" | "remove" | "values" | "sorted" | "reverse" | "range" | "sum"),
+        "math" => matches!(function.as_str(), "abs" | "sqrt" | "floor" | "ceil" | "round" | "pow" | "min" | "max"),
+        _ => false,
+    };
+    allowed.then_some(function.as_str())
+}
+
 fn is_device_expression(expression: &Expr) -> bool {
     match expression {
         Expr::Identifier { name, .. } => name == "device",
@@ -1316,6 +1339,14 @@ mod tests {
         let program = parse(&tokens).expect("source should parse");
         crate::semantic::analyze(&program).expect("source should pass name resolution");
         check(&program)
+    }
+
+    #[test]
+    fn namespaced_standard_library_calls_are_type_checked_as_builtins() {
+        assert!(checked("let title = std.strings.trim(\"  mosh  \")\\nprint(std.strings.upper(title))\\n").is_ok());
+        assert!(checked("let numbers = std.collections.range(1, 5)\\nstd.collections.push(numbers, 5)\\nprint(std.collections.sum(numbers))\\n").is_ok());
+        assert!(checked("print(std.math.pow(2, 8))\\nprint(std.math.sqrt(81))\\n").is_ok());
+        assert!(checked("std.math.sqrt(\"not a number\")\\n").is_err());
     }
 
     #[test]
