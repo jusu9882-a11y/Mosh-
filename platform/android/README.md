@@ -100,7 +100,7 @@ Use `detachCamera()` when the host no longer needs camera access but wants to ke
 - Camera frames are polled by the Kotlin host, copied through JNI into validated Rust-owned memory (maximum 16 MiB), and exposed to Mosh source through `device.camera.frame()`, `device.camera.latest_frame()`, `device.camera.capture()`, and `device.camera.pixel(x, y)`. Capture methods read the latest frame already delivered by the host; they do not start the Android camera themselves.
 - Android framework battery telemetry is available through `AndroidDeviceHost` and the JNI backend.
 - The default Rust backend reads Linux/Android procfs/sysfs memory, CPU, and storage telemetry where the process has access.
-- Wi-Fi, Bluetooth, NFC, GPS, microphone, sensors, and other hardware adapters are not implemented yet.
+- SensorManager hardware inventory is implemented through `device.sensors.list()`; live sensor event streams are not implemented yet. Wi-Fi, Bluetooth, NFC, GPS, microphone, and other hardware adapters are not implemented yet.
 - The Android CI job cross-compiles the Rust runtime for the three packaged ABIs and assembles the Android library AAR. It does not install the AAR on a physical device; camera permissions, BatteryManager telemetry, and native loading still require device-level validation.
 
 ### Using camera frames from Mosh source
