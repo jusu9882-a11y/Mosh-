@@ -53,9 +53,9 @@ impl ModuleRegistry {
                 },
                 ModuleDescriptor {
                     namespace: "ai",
-                    implemented: false,
-                    description: "Model inference, embeddings, and AI tool integrations",
-                    modules: &["models", "embeddings", "tools"],
+                    implemented: true,
+                    description: "Host-provided AI provider interface; no model or credentials are bundled",
+                    modules: &["text", "embeddings"],
                 },
                 ModuleDescriptor {
                     namespace: "data",
@@ -117,6 +117,9 @@ mod tests {
         assert_eq!(registry.get("std").unwrap().implemented, true);
         assert_eq!(registry.get("web").unwrap().implemented, true);
         assert_eq!(registry.get("net").unwrap().implemented, true);
+        assert_eq!(registry.get("ai").unwrap().implemented, true);
+        assert!(registry.get("ai").unwrap().modules.contains(&"text"));
+        assert!(registry.get("ai").unwrap().modules.contains(&"embeddings"));
         assert!(registry.get("device").unwrap().modules.contains(&"sensors"));
         assert!(registry.get("device").unwrap().modules.contains(&"wifi"));
         assert!(registry.get("device").unwrap().modules.contains(&"nfc"));
