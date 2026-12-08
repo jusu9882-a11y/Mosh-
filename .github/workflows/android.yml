@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "platform/android/**"
+      - "compiler/**"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
@@ -33,10 +34,19 @@ jobs:
           echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "$HOME/android-sdk/platform-tools" >> "$GITHUB_PATH"
           yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android-sdk" --licenses
-          "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android-sdk" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android-sdk" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$HOME/android-sdk/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build Mosh native libraries for Android ABIs
+        working-directory: compiler
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../platform/android/src/main/jniLibs build --release --lib
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Compile Android host library
+      - name: Assemble Android host library with native Mosh runtimes
         working-directory: platform/android
         run: gradle :mosh-android:assembleDebug
