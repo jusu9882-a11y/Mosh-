@@ -64,7 +64,7 @@ impl AndroidBackend {
 fn jni_error(module: &str, operation: &str, error: impl std::fmt::Display) -> DeviceError {
     DeviceError::new(
         DeviceErrorCode::OsError,
-        "device.battery",
+        module,
         operation,
         format!("Android JNI host callback failed: {error}"),
         true,
