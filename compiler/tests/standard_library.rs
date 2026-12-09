@@ -249,6 +249,29 @@ fn module_imports_cannot_escape_the_filesystem_sandbox() {
     fs::remove_dir_all(parent).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn module_imports_cannot_follow_symlinks_outside_the_filesystem_sandbox() {
+    use std::os::unix::fs::symlink;
+
+    let parent = std::env::temp_dir().join(format!("mosh-import-symlink-{}", std::process::id()));
+    let root = parent.join("root");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(parent.join("outside.mosh"), "let secret = 42\\n").unwrap();
+    symlink(parent.join("outside.mosh"), root.join("outside-link.mosh")).unwrap();
+    let main = root.join("main.mosh");
+    fs::write(&main, "").unwrap();
+
+    let tokens = lexer::tokenize("import \\"outside-link.mosh\\" as outside\\noutside.secret\\n").unwrap();
+    let program = parser::parse(&tokens).unwrap();
+    let mut interpreter = Interpreter::with_fs_root(&root).unwrap();
+    interpreter.set_source_path(&main);
+    let error = interpreter.execute(&program).unwrap_err();
+    assert!(error.message.contains("outside the filesystem sandbox"));
+
+    fs::remove_dir_all(parent).unwrap();
+}
+
 #[test]
 fn standard_modules_reject_unknown_functions_and_invalid_arguments() {
     let unknown = lexer::tokenize("std.strings.not_a_function(\"x\")\n").unwrap();
