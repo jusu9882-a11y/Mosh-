@@ -3575,7 +3575,7 @@ len(mounts) + len(alias_mounts)
                 assert!(request.len() < 8192, "request headers unexpectedly large");
             }
             assert!(request.starts_with(b"GET /tls-check HTTP/1.1\r\n"));
-            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nverified").unwrap();
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nverified").unwrap();
             tls.conn.send_close_notify();
             tls.flush().unwrap();
         });
