@@ -914,7 +914,7 @@ impl Interpreter {
                     Value::WebRoot => Err(self.error(&format!("web has no module '{name}'"), *span)),
                     Value::WebModule(module) => {
                         let allowed: &[&str] = match module.as_str() {
-                            "http" => &["get"],
+                            "http" => &["get", "post"],
                             _ => &[],
                         };
                         if allowed.contains(&name.as_str()) { Ok(Value::WebFunction(module, name.clone())) }
