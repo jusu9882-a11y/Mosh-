@@ -105,6 +105,7 @@ pub unsafe extern "C" fn mosh_runtime_eval(
     runtime: *mut MoshRuntime,
     source: *const c_char,
 ) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
     if runtime.is_null() {
         return into_c_string(json_error("runtime handle is null"));
     }
@@ -134,6 +135,8 @@ pub unsafe extern "C" fn mosh_runtime_eval(
         Ok(Err(error)) => into_c_string(json_error(&error)),
         Err(_) => into_c_string(json_error("internal panic was caught at the Mosh C ABI boundary")),
     }
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 /// Submit an owned camera luminance frame from a platform host. The frame is
@@ -171,7 +174,8 @@ pub fn latest_camera_frame(runtime: &MoshRuntime) -> Option<LumaFrame> {
 /// The returned string must be released with `mosh_string_free`.
 #[no_mangle]
 pub extern "C" fn mosh_runtime_version() -> *mut c_char {
-    into_c_string(env!("CARGO_PKG_VERSION").to_owned())
+    catch_unwind(|| into_c_string(env!("CARGO_PKG_VERSION").to_owned()))
+        .unwrap_or(ptr::null_mut())
 }
 
 /// Release a string returned by any Mosh C ABI function.
