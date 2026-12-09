@@ -433,7 +433,11 @@ impl Interpreter {
                 return Err(self.error(&format!("circular import detected: {}", chain.join(" -> ")), span));
             }
         }
-        let source = fs::read_to_string(&canonical).map_err(|error| self.error(
+        let relative = canonical.strip_prefix(&self.fs_root).map_err(|_| self.error(
+            "imported module resolves outside the filesystem sandbox", span))?;
+        let sandbox = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority()).map_err(|error| self.error(
+            &format!("cannot open filesystem sandbox: {error}"), span))?;
+        let source = sandbox.read_to_string(relative).map_err(|error| self.error(
             &format!("cannot read imported module '{}': {error}", canonical.display()), span))?;
         let tokens = crate::lexer::tokenize(&source).map_err(|error| self.error(
             &format!("{}: {error}", canonical.display()), span))?;
