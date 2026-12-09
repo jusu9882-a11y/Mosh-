@@ -413,15 +413,17 @@ impl Interpreter {
 
     fn load_module(&mut self, requested: &str, span: Span) -> Result<Rc<RefCell<Interpreter>>, RuntimeError> {
         let requested_path = Path::new(requested);
-        let candidate = if requested_path.is_absolute() {
-            requested_path.to_path_buf()
-        } else {
-            let base = self.source_path.as_ref().and_then(|p| p.parent()).ok_or_else(|| self.error(
-                "relative imports require execution from a .mosh file; imports are unavailable in the REPL", span))?;
-            base.join(requested_path)
-        };
+        if requested_path.is_absolute() {
+            return Err(self.error("absolute module imports are not allowed inside the filesystem sandbox", span));
+        }
+        let base = self.source_path.as_ref().and_then(|p| p.parent()).ok_or_else(|| self.error(
+            "relative imports require execution from a .mosh file; imports are unavailable in the REPL", span))?;
+        let candidate = base.join(requested_path);
         let canonical = candidate.canonicalize().map_err(|error| self.error(
             &format!("cannot resolve imported module '{}': {error}", candidate.display()), span))?;
+        if !canonical.starts_with(&self.fs_root) {
+            return Err(self.error("imported module resolves outside the filesystem sandbox", span));
+        }
         if let Some(module) = self.module_cache.borrow().get(&canonical).cloned() { return Ok(module); }
         {
             let stack = self.import_stack.borrow();
@@ -1539,26 +1541,45 @@ impl Interpreter {
             "read_text" => {
                 if args.len() != 1 { return Err(self.error("read_text() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("read_text() path must be a string", span)); };
-                fs::read_to_string(path).map(Value::String).map_err(|e| self.error(&format!("read_text() failed for '{path}': {e}"), span))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                dir.read_to_string(&sandbox_path).map(Value::String)
+                    .map_err(|e| self.error(&format!("read_text() failed for '{path}': {e}"), span))
             }
             "write_text" | "append_text" => {
                 if args.len() != 2 { return Err(self.error("write_text()/append_text() expect a path and text", span)); }
                 let (Value::String(path), Value::String(contents)) = (&args[0], &args[1]) else { return Err(self.error("file path and contents must be strings", span)); };
-                let result = if name == "write_text" { fs::write(path, contents) } else {
-                    use std::fs::OpenOptions;
-                    OpenOptions::new().create(true).append(true).open(path).and_then(|mut file| file.write_all(contents.as_bytes()))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let result = if name == "write_text" { dir.write(&sandbox_path, contents.as_bytes()) } else {
+                    let mut options = cap_std::fs::OpenOptions::new();
+                    options.create(true).append(true).write(true);
+                    options.open(&sandbox_path).and_then(|mut file| file.write_all(contents.as_bytes()))
                 };
                 result.map(|_| Value::Nil).map_err(|e| self.error(&format!("{name}() failed for '{path}': {e}"), span))
             }
             "file_exists" => {
                 if args.len() != 1 { return Err(self.error("file_exists() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("file_exists() path must be a string", span)); };
-                Ok(Value::Boolean(std::path::Path::new(path).exists()))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                match dir.metadata(&sandbox_path) {
+                    Ok(_) => Ok(Value::Boolean(true)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Boolean(false)),
+                    Err(error) => Err(self.error(&format!("file_exists() failed for '{path}': {error}"), span)),
+                }
             }
             "create_dir" => {
                 if args.len() != 1 { return Err(self.error("create_dir() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("create_dir() path must be a string", span)); };
-                fs::create_dir_all(path).map(|_| Value::Nil).map_err(|e| self.error(&format!("create_dir() failed for '{path}': {e}"), span))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                dir.create_dir_all(&sandbox_path).map(|_| Value::Nil)
+                    .map_err(|e| self.error(&format!("create_dir() failed for '{path}': {e}"), span))
             }
             "path_join" => {
                 if args.is_empty() { return Err(self.error("path_join() expects at least one path string", span)); }
@@ -1572,22 +1593,34 @@ impl Interpreter {
             "is_file" | "is_dir" => {
                 if args.len() != 1 { return Err(self.error(&format!("{name}() expects one path string"), span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error(&format!("{name}() path must be a string"), span)); };
-                let metadata = fs::metadata(path);
-                Ok(Value::Boolean(metadata.is_ok_and(|m| if name == "is_file" { m.is_file() } else { m.is_dir() })))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                match dir.metadata(&sandbox_path) {
+                    Ok(metadata) => Ok(Value::Boolean(if name == "is_file" { metadata.is_file() } else { metadata.is_dir() })),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Boolean(false)),
+                    Err(error) => Err(self.error(&format!("{name}() failed for '{path}': {error}"), span)),
+                }
             }
             "file_size" => {
                 if args.len() != 1 { return Err(self.error("file_size() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("file_size() path must be a string", span)); };
-                let size = fs::metadata(path).and_then(|m| {
-                    if !m.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "path is not a file")); }
-                    i64::try_from(m.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file is too large"))
-                }).map_err(|e| self.error(&format!("file_size() failed for '{path}': {e}"), span))?;
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let metadata = dir.metadata(&sandbox_path)
+                    .map_err(|e| self.error(&format!("file_size() failed for '{path}': {e}"), span))?;
+                if !metadata.is_file() { return Err(self.error("file_size() path is not a file", span)); }
+                let size = i64::try_from(metadata.len()).map_err(|_| self.error("file is too large", span))?;
                 Ok(Value::Integer(size))
             }
             "list_dir" => {
                 if args.len() != 1 { return Err(self.error("list_dir() expects one directory path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("list_dir() path must be a string", span)); };
-                let entries = fs::read_dir(path).map_err(|e| self.error(&format!("list_dir() failed for '{path}': {e}"), span))?;
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let entries = dir.read_dir(&sandbox_path).map_err(|e| self.error(&format!("list_dir() failed for '{path}': {e}"), span))?;
                 let mut names = entries.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
                     .collect::<Result<Vec<_>, _>>().map_err(|e| self.error(&format!("list_dir() failed for '{path}': {e}"), span))?;
                 names.sort();
