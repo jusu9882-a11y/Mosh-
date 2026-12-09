@@ -146,6 +146,7 @@ fn standard_file_module_creates_directories_and_reports_missing_paths() {
         std::process::id(),
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     ));
+    fs::create_dir_all(&root).unwrap();
     let nested = root.join("nested").join("child");
     let source =
         "let dir = \"nested/child\"\nstd.files.create_dir(dir)\n[std.files.exists(dir), std.files.is_dir(dir), std.files.is_file(dir), std.files.list_dir(\".\")]\n";
