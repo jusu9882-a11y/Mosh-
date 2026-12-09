@@ -2401,6 +2401,14 @@ mod tests {
         vm.execute(&program)
     }
 
+    fn run_with_root(source: &str, root: &Path) -> Result<Value, RuntimeError> {
+        let tokens = tokenize(source).unwrap();
+        let program = parse(&tokens).unwrap();
+        let mut vm = Interpreter::with_fs_root(root).unwrap();
+        vm.output = false;
+        vm.execute(&program)
+    }
+
 
     #[test]
     fn named_reference_lifetimes_execute_through_return_forwarding() {
@@ -2691,7 +2699,7 @@ mod tests {
         std::fs::write(&main_path, source).unwrap();
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(&main_path);
         assert_eq!(vm.execute(&program).unwrap(), Value::Integer(42));
         let _ = std::fs::remove_dir_all(root);
@@ -2705,7 +2713,7 @@ mod tests {
         let source = "import \"values.mosh\" as values\nhidden\n";
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(root.join("main.mosh"));
         let error = vm.execute(&program).unwrap_err();
         assert!(error.message.contains("undefined variable 'hidden'"));
@@ -2720,7 +2728,7 @@ mod tests {
         let source = "import \"state.mosh\" as first\nimport \"state.mosh\" as second\nfirst.increment()\nsecond.count\n";
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(root.join("main.mosh"));
         assert_eq!(vm.execute(&program).unwrap(), Value::Integer(1));
         let _ = std::fs::remove_dir_all(root);
@@ -2735,7 +2743,7 @@ mod tests {
         let source = "import \"a.mosh\" as a\n";
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(root.join("main.mosh"));
         let error = vm.execute(&program).unwrap_err();
         assert!(error.message.contains("circular import detected"));
@@ -2926,23 +2934,21 @@ message
     fn filesystem_builtins_use_the_real_filesystem() {
         let root = std::env::temp_dir().join(format!("mosh-io-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let dir = root.join("nested");
-        let file = dir.join("notes.txt");
-        let source = format!(
-            "create_dir(\"{}\")\nwrite_text(\"{}\", \"hello\")\nappend_text(\"{}\", \" mosh\")\nread_text(\"{}\")\n",
-            dir.display(), file.display(), file.display(), file.display()
-        );
-        assert_eq!(run(&source).unwrap(), Value::String("hello mosh".into()));
-        let exists = format!("file_exists(\"{}\")\n", file.display());
-        assert_eq!(run(&exists).unwrap(), Value::Boolean(true));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = "create_dir(\"nested\")\nwrite_text(\"nested/notes.txt\", \"hello\")\nappend_text(\"nested/notes.txt\", \" mosh\")\nread_text(\"nested/notes.txt\")\n";
+        assert_eq!(run_with_root(source, &root).unwrap(), Value::String("hello mosh".into()));
+        assert_eq!(run_with_root("file_exists(\"nested/notes.txt\")\n", &root).unwrap(), Value::Boolean(true));
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn filesystem_builtins_report_io_and_argument_errors() {
-        assert!(run("read_text(\"/mosh-path-that-does-not-exist/file.txt\")\n").unwrap_err().message.contains("read_text() failed"));
-        assert!(run("write_text(1, \"x\")\n").unwrap_err().message.contains("must be strings"));
-        assert!(run("file_exists()\n").unwrap_err().message.contains("expects one path"));
+        let root = std::env::temp_dir().join(format!("mosh-io-errors-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(run_with_root("read_text(\"missing/file.txt\")\n", &root).unwrap_err().message.contains("read_text() failed"));
+        assert!(run_with_root("write_text(1, \"x\")\n", &root).unwrap_err().message.contains("must be strings"));
+        assert!(run_with_root("file_exists()\n", &root).unwrap_err().message.contains("expects one path"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2952,28 +2958,27 @@ message
         std::fs::create_dir_all(root.join("nested")).unwrap();
         std::fs::write(root.join("nested").join("b.txt"), "hello").unwrap();
         std::fs::write(root.join("nested").join("a.txt"), "mosh!").unwrap();
-        let dir = root.join("nested").to_string_lossy().into_owned();
-        let source = format!(
-            "let dir = \"{}\"\nlet file = path_join(dir, \"a.txt\")\nlet entries = list_dir(dir)\nfile_size(file) + len(entries)\n",
-            dir
-        );
-        assert_eq!(run(&source).unwrap(), Value::Integer(7));
-        assert_eq!(run(&format!("is_file(\"{}\")\n", root.join("nested/a.txt").display())).unwrap(), Value::Boolean(true));
-        assert_eq!(run(&format!("is_dir(\"{}\")\n", root.join("nested").display())).unwrap(), Value::Boolean(true));
-        let listing = run(&format!("list_dir(\"{}\")\n", dir)).unwrap();
+        let source = "let dir = \"nested\"\nlet file = path_join(dir, \"a.txt\")\nlet entries = list_dir(dir)\nfile_size(file) + len(entries)\n";
+        assert_eq!(run_with_root(source, &root).unwrap(), Value::Integer(7));
+        assert_eq!(run_with_root("is_file(\"nested/a.txt\")\n", &root).unwrap(), Value::Boolean(true));
+        assert_eq!(run_with_root("is_dir(\"nested\")\n", &root).unwrap(), Value::Boolean(true));
+        let listing = run_with_root("list_dir(\"nested\")\n", &root).unwrap();
         assert_eq!(listing, Value::List(Rc::new(RefCell::new(vec![Value::String("a.txt".into()), Value::String("b.txt".into())]))));
         assert!(matches!(run("current_dir()\n").unwrap(), Value::String(_)));
-        assert!(matches!(run(&format!("absolute_path(\"{}\")\n", dir)).unwrap(), Value::String(_)));
+        assert!(matches!(run_with_root("absolute_path(\"nested\")\n", &root).unwrap(), Value::String(_)));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn path_utilities_validate_arguments_and_report_file_errors() {
-        assert!(run("path_join()\n").unwrap_err().message.contains("at least one"));
-        assert!(run("path_join(\"a\", 1)\n").unwrap_err().message.contains("must be strings"));
-        assert!(run("file_size(\"/mosh-missing-file\")\n").unwrap_err().message.contains("file_size() failed"));
-        assert!(run("list_dir(\"/mosh-missing-dir\")\n").unwrap_err().message.contains("list_dir() failed"));
-        assert!(run("current_dir(\"extra\")\n").unwrap_err().message.contains("no arguments"));
+        let root = std::env::temp_dir().join(format!("mosh-path-errors-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(run_with_root("path_join()\n", &root).unwrap_err().message.contains("at least one"));
+        assert!(run_with_root("path_join(\"a\", 1)\n", &root).unwrap_err().message.contains("must be strings"));
+        assert!(run_with_root("file_size(\"missing-file\")\n", &root).unwrap_err().message.contains("file_size() failed"));
+        assert!(run_with_root("list_dir(\"missing-dir\")\n", &root).unwrap_err().message.contains("list_dir() failed"));
+        assert!(run_with_root("current_dir(\"extra\")\n", &root).unwrap_err().message.contains("no arguments"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
