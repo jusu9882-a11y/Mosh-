@@ -2225,36 +2225,53 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String, String), String> {
     })?;
     let authority_end = rest.find(|character| character == '/' || character == '?' || character == '#').unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    if authority.is_empty() || authority.contains('@') || authority.contains('\r') || authority.contains('\n') {
+    if authority.is_empty()
+        || authority.contains('@')
+        || !authority.is_ascii()
+        || authority.chars().any(|character| character.is_ascii_whitespace() || character.is_ascii_control())
+    {
         return Err("HTTP URL contains an invalid authority".into());
     }
     let (host, port) = if authority.starts_with('[') {
         let close = authority.find(']').ok_or("HTTP URL has an unterminated IPv6 host")?;
-        let host = &authority[..=close];
+        let literal = &authority[1..close];
+        literal.parse::<std::net::Ipv6Addr>().map_err(|_| "HTTP URL contains an invalid IPv6 host")?;
         let suffix = &authority[close + 1..];
         let port = if suffix.is_empty() { 80 } else {
             suffix.strip_prefix(':').ok_or("HTTP URL has an invalid IPv6 port")?
                 .parse::<u16>().map_err(|_| "HTTP URL port is invalid")?
         };
-        (host.to_owned(), port)
-    } else if let Some((host, raw_port)) = authority.rsplit_once(':') {
-        if raw_port.is_empty() || !raw_port.chars().all(|character| character.is_ascii_digit()) {
-            return Err("HTTP URL port is invalid".into());
-        }
-        (host.to_owned(), raw_port.parse::<u16>().map_err(|_| "HTTP URL port is invalid")?)
+        (authority[..=close].to_owned(), port)
     } else {
-        (authority.to_owned(), 80)
+        if authority.matches(':').count() > 1 {
+            return Err("IPv6 addresses in HTTP URLs must be enclosed in brackets".into());
+        }
+        let (host, port) = if let Some((host, raw_port)) = authority.rsplit_once(':') {
+            if raw_port.is_empty() || !raw_port.chars().all(|character| character.is_ascii_digit()) {
+                return Err("HTTP URL port is invalid".into());
+            }
+            (host, raw_port.parse::<u16>().map_err(|_| "HTTP URL port is invalid")?)
+        } else {
+            (authority, 80)
+        };
+        if host.is_empty()
+            || !host.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+            || host.split('.').any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+        {
+            return Err("HTTP URL contains an invalid host name".into());
+        }
+        (host.to_owned(), port)
     };
-    if host.is_empty() || port == 0 {
-        return Err("HTTP URL requires a host and a port between 1 and 65535".into());
+    if port == 0 {
+        return Err("HTTP URL requires a port between 1 and 65535".into());
     }
     let suffix = &rest[authority_end..];
     let suffix = suffix.split('#').next().unwrap_or("");
     let target = if suffix.is_empty() { "/".to_owned() }
         else if suffix.starts_with('?') { format!("/{suffix}") }
         else { suffix.to_owned() };
-    if target.contains('\r') || target.contains('\n') {
-        return Err("HTTP request target contains invalid line breaks".into());
+    if target.chars().any(|character| character.is_ascii_control() || character.is_ascii_whitespace()) {
+        return Err("HTTP request target contains invalid whitespace or control characters".into());
     }
     let host_header = if port == 80 { host.clone() } else { format!("{host}:{port}") };
     Ok((host, port, host_header, target))
@@ -2310,24 +2327,48 @@ fn parse_http_response(response: &str) -> Result<Value, String> {
     let status_line = lines.next().ok_or("malformed HTTP response: missing status line")?;
     let mut status_parts = status_line.split_whitespace();
     let version = status_parts.next().unwrap_or("");
-    if !version.starts_with("HTTP/1.") { return Err("unsupported HTTP response version".into()); }
-    let status = status_parts.next().ok_or("malformed HTTP response: missing status code")?
-        .parse::<i64>().map_err(|_| "malformed HTTP response status code")?;
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
+        return Err("unsupported HTTP response version".into());
+    }
+    let status_text = status_parts.next().ok_or("malformed HTTP response: missing status code")?;
+    if status_text.len() != 3 || !status_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("malformed HTTP response status code".into());
+    }
+    let status = status_text.parse::<i64>().map_err(|_| "malformed HTTP response status code")?;
     if !(100..=599).contains(&status) { return Err("HTTP response status code is out of range".into()); }
     let mut headers = HashMap::new();
     for line in lines {
-        let (name, value) = line.split_once(':').ok_or("malformed HTTP response header")?;
-        let name = name.trim().to_ascii_lowercase();
-        if name.is_empty() { return Err("malformed HTTP response header name".into()); }
-        headers.insert(name, Value::String(value.trim().to_owned()));
+        let (raw_name, raw_value) = line.split_once(':').ok_or("malformed HTTP response header")?;
+        if raw_name.is_empty() || !raw_name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~".contains(&byte) || byte == 0x60
+        }) {
+            return Err("malformed HTTP response header name".into());
+        }
+        if raw_value.bytes().any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f) {
+            return Err("malformed HTTP response header value".into());
+        }
+        let name = raw_name.to_ascii_lowercase();
+        if headers.contains_key(&name) {
+            return Err("duplicate HTTP response headers are not supported".into());
+        }
+        headers.insert(name, Value::String(raw_value.trim().to_owned()));
+    }
+    let has_transfer_encoding = headers.contains_key("transfer-encoding");
+    let has_content_length = headers.contains_key("content-length");
+    if has_transfer_encoding && has_content_length {
+        return Err("HTTP response cannot contain both Transfer-Encoding and Content-Length".into());
     }
     let mut body = raw_body.as_bytes().to_vec();
-    if headers.get("transfer-encoding").is_some_and(|value| matches!(value, Value::String(text) if text.to_ascii_lowercase().contains("chunked"))) {
+    if let Some(Value::String(encoding)) = headers.get("transfer-encoding") {
+        if !encoding.trim().eq_ignore_ascii_case("chunked") {
+            return Err("unsupported HTTP Transfer-Encoding; only chunked is supported".into());
+        }
         body = decode_chunked_body(&body)?;
     } else if let Some(Value::String(length)) = headers.get("content-length") {
         let length = length.parse::<usize>().map_err(|_| "invalid HTTP Content-Length header")?;
         if length > 8 * 1024 * 1024 { return Err("HTTP body exceeds the 8 MiB safety limit".into()); }
         if body.len() < length { return Err("truncated HTTP response body".into()); }
+        if body.len() > length { return Err("HTTP response contains bytes beyond Content-Length".into()); }
         body.truncate(length);
     }
     let body = String::from_utf8(body).map_err(|_| "HTTP response body is not valid UTF-8")?;
@@ -2551,6 +2592,24 @@ mod tests {
     fn http_chunked_decoder_validates_final_trailers() {
         assert!(decode_chunked_body(b"0\r\nTrailer: ok\r\n\r\n").is_ok());
         assert!(decode_chunked_body(b"0\r\nTrailer: missing-terminator\r\n").unwrap_err().contains("unterminated trailer section"));
+    }
+
+    #[test]
+    fn http_url_parser_rejects_ambiguous_or_invalid_authorities_and_targets() {
+        assert!(parse_http_url("http://user@example.com/").is_err());
+        assert!(parse_http_url("http://bad host/path").is_err());
+        assert!(parse_http_url("http://example.com:0/").is_err());
+        assert!(parse_http_url("http://2001:db8::1/").is_err());
+        assert!(parse_http_url("http://example.com/a b").is_err());
+        assert!(parse_http_url("http://[2001:db8::1]/").is_ok());
+    }
+
+    #[test]
+    fn http_response_parser_rejects_ambiguous_framing_and_duplicate_headers() {
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\nx").unwrap_err().contains("both Transfer-Encoding and Content-Length"));
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx").unwrap_err().contains("duplicate HTTP response headers"));
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n").unwrap_err().contains("only chunked is supported"));
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxy").unwrap_err().contains("beyond Content-Length"));
     }
 
     #[test]
