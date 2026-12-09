@@ -115,7 +115,7 @@ The `net` and `web` namespaces provide synchronous, bounded client-side networki
 
 - `net.dns.resolve(host, port)` returns the resolved socket addresses.
 - `net.tcp.request(address, request, timeout_ms)` sends UTF-8 data over TCP and reads the response until the peer closes its write side.
-- `web.http.get(url, timeout_ms)` performs an HTTP/1.x GET and returns a dictionary containing `status`, `headers`, and `body`.
+- `web.http.get(url, timeout_ms)` performs an HTTP/1.x GET. `web.http.post(url, body, timeout_ms)` sends a UTF-8 text body using `Content-Type: text/plain; charset=utf-8`. Both return a dictionary containing `status`, `headers`, and `body`. POST requests switch to GET for 301/302/303 redirects and preserve the method and body for 307/308.
 
 Network timeouts must be between 1 and 60000 milliseconds (HTTP defaults to 10 seconds). TCP and HTTP responses are limited to 8 MiB. HTTP/1.0 and HTTP/1.1 are supported over both `http://` and `https://`; HTTPS uses Rustls and the WebPKI root set to validate server certificates and names. `web.http.get` follows up to five HTTP redirects (301, 302, 303, 307, and 308), including absolute, scheme-relative, root-relative, and path-relative `Location` values. Compression, WebSockets, UDP, and server sockets are not implemented yet. Network operations use the host's normal network permissions and are not a sandbox.
 
