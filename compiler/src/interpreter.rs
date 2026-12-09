@@ -2801,6 +2801,7 @@ mod tests {
             assert!(request.starts_with("POST /submit HTTP/1.1\r\n"));
             assert!(request.ends_with("\r\nhello"));
             first.write_all(b"HTTP/1.1 303 See Other\r\nLocation: /result\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            drop(first);
 
             let (mut second, _) = listener.accept().unwrap();
             let mut request = Vec::new();
@@ -2810,6 +2811,7 @@ mod tests {
             assert!(!request.contains("Content-Length:"));
             assert!(!request.ends_with("\r\nhello"));
             second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            drop(second);
         });
         let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
         let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
@@ -2830,6 +2832,7 @@ mod tests {
             assert!(request.starts_with("POST /submit HTTP/1.1\r\n"));
             assert!(request.ends_with("\r\nhello"));
             first.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            drop(first);
 
             let (mut second, _) = listener.accept().unwrap();
             let mut request = Vec::new();
@@ -2839,6 +2842,7 @@ mod tests {
             assert!(request.contains("Content-Length: 5\r\n"));
             assert!(request.ends_with("\r\nhello"));
             second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            drop(second);
         });
         let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
         let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
