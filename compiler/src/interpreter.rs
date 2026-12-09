@@ -2715,6 +2715,37 @@ mod tests {
     }
 
     #[test]
+    fn http_get_follows_a_root_relative_redirect() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for (expected_path, response) in [
+                (
+                    "GET /start HTTP/1.1\\r\\n",
+                    &b"HTTP/1.1 302 Found\\r\\nLocation: /final\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"[..],
+                ),
+                (
+                    "GET /final HTTP/1.1\\r\\n",
+                    &b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok"[..],
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                stream.read_to_end(&mut request).unwrap();
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(expected_path), "unexpected request: {request:?}");
+                stream.write_all(response).unwrap();
+            }
+        });
+        let source = format!("web.http.get(\\\"http://{address}/start\\\", 2000)\\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(response.borrow().get("body"), Some(&Value::String("ok".into())));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn http_get_decodes_chunked_response_bodies() {
         let response = parse_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").unwrap();
         let Value::Dict(response) = response else { panic!("expected HTTP response dictionary"); };
