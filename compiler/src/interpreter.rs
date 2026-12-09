@@ -2811,7 +2811,7 @@ mod tests {
             assert!(!request.ends_with("\r\nhello"));
             second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
         });
-        let source = format!("web.http.post(\\"http://{address}/submit\\", \\"hello\\", 2000)\n");
+        let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
         let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
         assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
         assert_eq!(response.borrow().get("body"), Some(&Value::String("ok".into())));
@@ -2840,7 +2840,7 @@ mod tests {
             assert!(request.ends_with("\r\nhello"));
             second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
         });
-        let source = format!("web.http.post(\\"http://{address}/submit\\", \\"hello\\", 2000)\n");
+        let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
         let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
         assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
         assert_eq!(response.borrow().get("body"), Some(&Value::String("ok".into())));
