@@ -2095,8 +2095,18 @@ impl Interpreter {
                     "stem" => Ok(path.file_stem().map(|v| Value::String(v.to_string_lossy().into_owned())).unwrap_or(Value::Nil)),
                     "parent" => Ok(path.parent().map(|v| Value::String(v.to_string_lossy().into_owned())).unwrap_or(Value::Nil)),
                     "is_absolute" => Ok(Value::Boolean(path.is_absolute())),
-                    "is_file" => Ok(Value::Boolean(path.is_file())),
-                    _ => Ok(Value::Boolean(path.is_dir())),
+                    "is_file" | "is_dir" => {
+                        let sandbox_path = self.sandboxed_file_path(raw, span)?;
+                        let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                            .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                        match dir.metadata(&sandbox_path) {
+                            Ok(metadata) if name == "is_file" => Ok(Value::Boolean(metadata.is_file())),
+                            Ok(metadata) => Ok(Value::Boolean(metadata.is_dir())),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Boolean(false)),
+                            Err(error) => Err(self.error(&format!("cannot inspect path '{}': {error}", raw), span)),
+                        }
+                    }
+                    _ => unreachable!("path operation is covered by the match"),
                 }
             }
             ("files", "read_text") => {
