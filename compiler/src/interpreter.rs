@@ -2591,26 +2591,21 @@ mod tests {
     fn std_files_reads_writes_appends_and_lists_real_files() {
         let root = std::env::temp_dir().join(format!("mosh-std-files-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let dir = root.join("nested");
-        let file = dir.join("sample.txt");
-        let dir_s = dir.to_string_lossy();
-        let file_s = file.to_string_lossy();
-        let setup = format!("std.files.create_dir(\"{}\")\n", dir_s);
-        assert_eq!(run(&setup).unwrap(), Value::Nil);
-        let write = format!("std.files.write_text(\"{}\", \"hello\")\n", file_s);
-        assert_eq!(run(&write).unwrap(), Value::Nil);
-        let append = format!("std.files.append_text(\"{}\", \" world\")\n", file_s);
-        run(&append).unwrap();
-        let read = format!("std.files.read_text(\"{}\")\n", file_s);
-        assert_eq!(run(&read).unwrap(), Value::String("hello world".into()));
-        let size = format!("std.files.file_size(\"{}\")\n", file_s);
-        assert_eq!(run(&size).unwrap(), Value::Integer(11));
-        let exists = format!("std.files.exists(\"{}\")\n", file_s);
-        assert_eq!(run(&exists).unwrap(), Value::Boolean(true));
-        let list = format!("std.files.list_dir(\"{}\")\n", dir_s);
-        assert_eq!(run(&list).unwrap(), Value::List(Rc::new(RefCell::new(vec![Value::String("sample.txt".into())]))));
-        assert!(run("std.files.read_text(1)\n").is_err());
-        assert!(run("std.files.write_text(\"x\", 1)\n").is_err());
+        fs::create_dir_all(&root).unwrap();
+        let run_sandboxed = |source: &str| {
+            let tokens = crate::lexer::tokenize(source).unwrap();
+            let program = crate::parser::parse(&tokens).unwrap();
+            Interpreter::with_fs_root(&root).unwrap().execute(&program)
+        };
+        assert_eq!(run_sandboxed("std.files.create_dir(\"nested\")\n").unwrap(), Value::Nil);
+        assert_eq!(run_sandboxed("std.files.write_text(\"nested/sample.txt\", \"hello\")\n").unwrap(), Value::Nil);
+        run_sandboxed("std.files.append_text(\"nested/sample.txt\", \" world\")\n").unwrap();
+        assert_eq!(run_sandboxed("std.files.read_text(\"nested/sample.txt\")\n").unwrap(), Value::String("hello world".into()));
+        assert_eq!(run_sandboxed("std.files.file_size(\"nested/sample.txt\")\n").unwrap(), Value::Integer(11));
+        assert_eq!(run_sandboxed("std.files.exists(\"nested/sample.txt\")\n").unwrap(), Value::Boolean(true));
+        assert_eq!(run_sandboxed("std.files.list_dir(\"nested\")\n").unwrap(), Value::List(Rc::new(RefCell::new(vec![Value::String("sample.txt".into())]))));
+        assert!(run_sandboxed("std.files.read_text(1)\n").is_err());
+        assert!(run_sandboxed("std.files.write_text(\"x\", 1)\n").is_err());
         let _ = fs::remove_dir_all(root);
     }
 
