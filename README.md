@@ -71,7 +71,7 @@ Lexical owner scopes now have explicit destruction tracking in the ownership eng
 - Runtime diagnostics with source line and column, plus a loop iteration safety limit.
 - Device capability introspection through `device.<module>.is_supported()`, `is_available()`, `capabilities()`, `status()`, `permission()`, and explicit `request_permission()` calls. Without a registered native host adapter, modules truthfully report unsupported.
 
-**Filesystem and import security:** filesystem built-ins and imported modules use the operating-system permissions of the Mosh process. Mosh is not a sandbox; only run trusted source files and modules.
+**Filesystem and import security:** interpreter file operations and module imports are confined to a filesystem root. `Interpreter::new()` uses the process working directory; embedded hosts can select a root with `Interpreter::with_fs_root(path)`. Absolute paths, parent traversal, and symlink paths that resolve outside the root are rejected. File reads, writes, metadata checks, directory creation/listing, and module-source reads use capability-rooted filesystem access. This is a filesystem boundary, not a complete process sandbox: environment and network APIs still use host process permissions, and Mosh programs must not be treated as isolated from the host.
 
 ## Quick start
 
@@ -141,7 +141,7 @@ The `std.files` module exposes real filesystem operations:
 - `create_dir(path)` creates a directory and missing parents.
 - `list_dir(path)` returns sorted entry names.
 
-These are actual host filesystem operations. They are not sandboxed, and they use the Mosh process's operating-system permissions. Validate paths and only execute trusted programs; this module does not impose an application-specific access boundary.
+These are actual filesystem operations, confined to the interpreter's configured filesystem root. Paths must be non-empty relative paths and cannot traverse above the root. Symlinks that resolve outside the root are rejected. The CLI defaults the root to its working directory; embedding applications can set a narrower root with `Interpreter::with_fs_root(path)`. The boundary applies to Mosh filesystem APIs and imports; it does not sandbox unrelated process, environment, or network capabilities.
 
 ## Standard path module
 
@@ -151,7 +151,7 @@ The `std.paths` module provides platform-aware path operations using Rust's nati
 - `file_name(path)`, `extension(path)`, `stem(path)`, and `parent(path)` return path components or `nil` when absent.
 - `is_absolute(path)`, `is_file(path)`, and `is_dir(path)` inspect path form or the current filesystem.
 
-These operations do not create, delete, or modify files. Filesystem checks follow the permissions and visibility of the Mosh host process; they are not a sandbox.
+These operations do not create, delete, or modify files. `is_file()` and `is_dir()` check entries within the configured filesystem root; the other path helpers operate on path strings without accessing the filesystem.
 
 ## Standard environment module
 
