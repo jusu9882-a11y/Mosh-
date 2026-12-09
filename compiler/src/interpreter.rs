@@ -2271,17 +2271,17 @@ fn decode_chunked_body(body: &[u8]) -> Result<Vec<u8>, String> {
         let size = usize::from_str_radix(size_text, 16).map_err(|_| "malformed chunk size")?;
         cursor = line_end + 2;
         if size == 0 {
-            if body[cursor..].starts_with(b"\\r\\n") {
+            if body[cursor..].starts_with(b"\r\n") {
                 if cursor + 2 != body.len() {
                     return Err("unexpected bytes after final chunk".into());
                 }
                 return Ok(output);
             }
-            let trailer_length = body[cursor..].windows(4).position(|window| window == b"\\r\\n\\r\\n")
+            let trailer_length = body[cursor..].windows(4).position(|window| window == b"\r\n\r\n")
                 .ok_or("malformed chunked HTTP body: unterminated trailer section")?;
             let trailer_end = cursor.checked_add(trailer_length).ok_or("chunked HTTP trailer length overflow")?;
             let trailers = std::str::from_utf8(&body[cursor..trailer_end]).map_err(|_| "malformed chunked HTTP trailer encoding")?;
-            for line in trailers.split("\\r\\n") {
+            for line in trailers.split("\r\n") {
                 if line.split_once(':').is_none_or(|(name, _)| name.trim().is_empty()) {
                     return Err("malformed chunked HTTP trailer field".into());
                 }
@@ -2549,8 +2549,8 @@ mod tests {
 
     #[test]
     fn http_chunked_decoder_validates_final_trailers() {
-        assert!(decode_chunked_body(b"0\\r\\nTrailer: ok\\r\\n\\r\\n").is_ok());
-        assert!(decode_chunked_body(b"0\\r\\nTrailer: missing-terminator\\r\\n").unwrap_err().contains("unterminated trailer section"));
+        assert!(decode_chunked_body(b"0\r\nTrailer: ok\r\n\r\n").is_ok());
+        assert!(decode_chunked_body(b"0\r\nTrailer: missing-terminator\r\n").unwrap_err().contains("unterminated trailer section"));
     }
 
     #[test]
