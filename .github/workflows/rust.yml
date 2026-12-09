@@ -35,6 +35,8 @@ jobs:
         run: cargo build --lib
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
+      - name: Run Mosh assertion test file
+        run: cargo run --bin mosh -- test ../examples/test_assertions.mosh
       - name: Check valid collection types
         run: cargo run --bin mosh -- check ../examples/collections.mosh
       - name: Reject invalid static types
