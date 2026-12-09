@@ -66,7 +66,7 @@ pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeEval(
     handle: jlong,
     source: JString,
 ) -> jstring {
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    catch_unwind(AssertUnwindSafe(|| {
         if handle == 0 {
             return java_string(&mut env, r#"{"ok":false,"error":"runtime handle is closed"}"#);
         }
@@ -80,20 +80,17 @@ pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeEval(
         };
         let runtime = handle as usize as *mut MoshRuntime;
         // SAFETY: Kotlin synchronizes evaluation and close and retains the handle.
-        let output = unsafe { mosh_runtime_eval(runtime, source.as_ptr()) };
-        if output.is_null() {
+        let output_ptr = unsafe { mosh_runtime_eval(runtime, source.as_ptr()) };
+        if output_ptr.is_null() {
             return java_string(&mut env, r#"{"ok":false,"error":"Mosh returned a null result"}"#);
         }
-        // SAFETY: output is an owned NUL-terminated string returned by the C ABI.
-        let output = unsafe { CStr::from_ptr(output) }.to_string_lossy().into_owned();
-        // The C ABI allocation must be released after copying.
-        // (The pointer is retained separately below to ensure exactly-once release.)
-        output
-    }));
-    match result {
-        Ok(output) => java_string(&mut env, output),
-        Err(_) => java_string(&mut env, r#"{"ok":false,"error":"panic was contained at the JNI boundary"}"#),
-    }
+        // SAFETY: output_ptr is an owned NUL-terminated string returned by the C ABI.
+        let output = unsafe { CStr::from_ptr(output_ptr) }.to_string_lossy().into_owned();
+        // SAFETY: release the ABI allocation exactly once after copying it.
+        unsafe { mosh_string_free(output_ptr) };
+        java_string(&mut env, output)
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 #[no_mangle]
@@ -148,16 +145,18 @@ pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeVersion(
     mut env: JNIEnv,
     _this: JObject,
 ) -> jstring {
-    let version = catch_unwind(AssertUnwindSafe(mosh_runtime_version))
-        .unwrap_or(ptr::null_mut());
-    if version.is_null() {
-        return java_string(&mut env, "unknown");
-    }
-    // SAFETY: version is an owned NUL-terminated string returned by the C ABI.
-    let output = unsafe { CStr::from_ptr(version) }.to_string_lossy().into_owned();
-    // SAFETY: version is freed exactly once after copying.
-    unsafe { mosh_string_free(version) };
-    java_string(&mut env, output)
+    catch_unwind(AssertUnwindSafe(|| {
+        let version = mosh_runtime_version();
+        if version.is_null() {
+            return java_string(&mut env, "unknown");
+        }
+        // SAFETY: version is an owned NUL-terminated string returned by the C ABI.
+        let output = unsafe { CStr::from_ptr(version) }.to_string_lossy().into_owned();
+        // SAFETY: version is freed exactly once after copying.
+        unsafe { mosh_string_free(version) };
+        java_string(&mut env, output)
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 #[cfg(test)]
