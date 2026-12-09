@@ -166,6 +166,30 @@ fn standard_file_module_creates_directories_and_reports_missing_paths() {
 }
 
 #[test]
+fn standard_path_metadata_checks_stay_inside_the_filesystem_sandbox() {
+    let root = std::env::temp_dir().join(format!("mosh-paths-sandbox-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("folder")).unwrap();
+    fs::write(root.join("inside.txt"), "safe").unwrap();
+
+    assert_eq!(
+        run_with_root(
+            "[std.paths.is_file(\"inside.txt\"), std.paths.is_dir(\"folder\"), std.paths.is_file(\"missing.txt\")]\n",
+            &root,
+        ),
+        run("[true, true, false]\n"),
+    );
+
+    let source = "std.paths.is_file(\"../outside.txt\")\n";
+    let tokens = lexer::tokenize(source).unwrap();
+    let program = parser::parse(&tokens).unwrap();
+    let error = Interpreter::with_fs_root(&root).unwrap().execute(&program).unwrap_err();
+    assert!(error.message.contains("do not escape the filesystem sandbox"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn standard_environment_module_supports_defaults_and_executable_lookup() {
     assert_eq!(
         run("std.env.get(\"MOSH_TEST_VARIABLE_THAT_SHOULD_NOT_EXIST\", \"fallback\")\n"),
