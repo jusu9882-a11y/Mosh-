@@ -259,6 +259,18 @@ for number in [1, 2, 3, 4]:
 print(total)
 ```
 
+## Test runner
+
+Use assert() in a .mosh file and run it with the test command:
+
+~~~mosh
+assert(2 + 2 == 4)
+assert(std.stats.mean([2, 4, 6]) == 4, "mean calculation failed")
+print("All checks passed")
+~~~
+
+Run it with mosh test tests/my_tests.mosh. A passing file prints a PASS result; a failed assertion or runtime error returns a non-zero exit code. The command executes one file at a time and does not yet discover test directories or provide test fixtures/mocking.
+
 ## Standard descriptive statistics
 
 The standard library includes std.stats for numeric lists and tuples:
