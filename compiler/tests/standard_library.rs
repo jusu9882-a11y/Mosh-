@@ -136,6 +136,38 @@ fn standard_file_module_reads_writes_appends_and_lists_files() {
 }
 
 #[test]
+fn standard_file_module_creates_directories_and_reports_missing_paths() {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(10_000);
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "mosh-stdlib-dirs-{}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let nested = root.join("nested").join("child");
+    let source = format!(
+        "let dir = {:?}\\n\\
+         std.files.create_dir(dir)\\n\\
+         [std.files.exists(dir), std.files.is_dir(dir), std.files.is_file(dir), std.files.list_dir({:?})]\\n",
+        nested.to_string_lossy().as_ref(),
+        root.to_string_lossy().as_ref()
+    );
+    let result = run(&source);
+    assert_eq!(
+        result,
+        run("[true, true, false, [\\"nested\\"]]\\n")
+    );
+
+    let missing = nested.join("missing.txt");
+    let source = format!("std.files.read_text({:?})\\n", missing.to_string_lossy().as_ref());
+    let tokens = lexer::tokenize(&source).unwrap();
+    let program = parser::parse(&tokens).unwrap();
+    let error = Interpreter::new().execute(&program).unwrap_err();
+    assert!(error.message.contains("cannot read text file"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn standard_environment_module_supports_defaults_and_executable_lookup() {
     assert_eq!(
         run("std.env.get(\"MOSH_TEST_VARIABLE_THAT_SHOULD_NOT_EXIST\", \"fallback\")\n"),
