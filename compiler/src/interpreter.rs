@@ -1970,19 +1970,23 @@ impl Interpreter {
                 if !(1..=60_000).contains(&timeout_ms) {
                     return Err(self.error("web.http.get() timeout must be between 1 and 60000 milliseconds", span));
                 }
-                let (host, port, host_header, target) = parse_http_url(url).map_err(|message| {
-                    let code = if message.contains("HTTPS") { RuntimeErrorCode::HttpTlsUnavailable } else { RuntimeErrorCode::Network };
-                    self.error_with_code(code, &message, span)
-                })?;
+                let (host, port, host_header, target, use_tls) = parse_http_url(url)
+                    .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
                 let request = format!(
                     "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
                 );
-                let response = self.call_net("tcp", "request", vec![
-                    Value::String(format!("{host}:{port}")),
-                    Value::String(request),
-                    Value::Integer(timeout_ms),
-                ], span)?;
-                let Value::String(response) = response else { return Err(self.error("HTTP transport returned a non-text response", span)); };
+                let response = if use_tls {
+                    tls_http_request(&host, port, &request, Duration::from_millis(timeout_ms as u64))
+                        .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?
+                } else {
+                    let response = self.call_net("tcp", "request", vec![
+                        Value::String(format!("{host}:{port}")),
+                        Value::String(request),
+                        Value::Integer(timeout_ms),
+                    ], span)?;
+                    let Value::String(response) = response else { return Err(self.error("HTTP transport returned a non-text response", span)); };
+                    response
+                };
                 parse_http_response(&response).map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))
             }
             _ => Err(self.error(&format!("unknown web function web.{module}.{name}"), span)),
@@ -2215,14 +2219,14 @@ impl Interpreter {
 }
 
 
-fn parse_http_url(url: &str) -> Result<(String, u16, String, String), String> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| {
-        if url.starts_with("https://") {
-            "HTTPS is not available in this build; web.http.get() currently supports plain HTTP only".to_owned()
-        } else {
-            "web.http.get() requires an http:// URL".to_owned()
-        }
-    })?;
+fn parse_http_url(url: &str) -> Result<(String, u16, String, String, bool), String> {
+    let (rest, use_tls) = if let Some(rest) = url.strip_prefix("http://") {
+        (rest, false)
+    } else if let Some(rest) = url.strip_prefix("https://") {
+        (rest, true)
+    } else {
+        return Err("web.http.get() requires an http:// or https:// URL".into());
+    };
     let authority_end = rest.find(|character| character == '/' || character == '?' || character == '#').unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     if authority.is_empty()
@@ -2237,7 +2241,7 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String, String), String> {
         let literal = &authority[1..close];
         literal.parse::<std::net::Ipv6Addr>().map_err(|_| "HTTP URL contains an invalid IPv6 host")?;
         let suffix = &authority[close + 1..];
-        let port = if suffix.is_empty() { 80 } else {
+        let port = if suffix.is_empty() { if use_tls { 443 } else { 80 } } else {
             suffix.strip_prefix(':').ok_or("HTTP URL has an invalid IPv6 port")?
                 .parse::<u16>().map_err(|_| "HTTP URL port is invalid")?
         };
@@ -2252,7 +2256,7 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String, String), String> {
             }
             (host, raw_port.parse::<u16>().map_err(|_| "HTTP URL port is invalid")?)
         } else {
-            (authority, 80)
+            (authority, if use_tls { 443 } else { 80 })
         };
         if host.is_empty()
             || !host.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
@@ -2273,8 +2277,61 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String, String), String> {
     if target.chars().any(|character| character.is_ascii_control() || character.is_ascii_whitespace()) {
         return Err("HTTP request target contains invalid whitespace or control characters".into());
     }
-    let host_header = if port == 80 { host.clone() } else { format!("{host}:{port}") };
-    Ok((host, port, host_header, target))
+    let default_port = if use_tls { 443 } else { 80 };
+    let host_header = if port == default_port { host.clone() } else { format!("{host}:{port}") };
+    Ok((host, port, host_header, target, use_tls))
+}
+
+fn tls_http_request(host: &str, port: u16, request: &str, timeout: Duration) -> Result<String, String> {
+    use rustls::pki_types::ServerName;
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+    let server_host = host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host);
+    let server_name = if let Ok(address) = server_host.parse::<std::net::IpAddr>() {
+        ServerName::IpAddress(address.into())
+    } else {
+        ServerName::try_from(server_host.to_owned()).map_err(|error| format!("invalid TLS server name: {error}"))?
+    };
+    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let addresses = (server_host, port).to_socket_addrs()
+        .map_err(|error| format!("cannot resolve HTTPS host '{server_host}': {error}"))?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() {
+        return Err(format!("HTTPS host '{server_host}' resolved to no endpoints"));
+    }
+    let mut last_error = None;
+    for endpoint in addresses {
+        let stream = match TcpStream::connect_timeout(&endpoint, timeout) {
+            Ok(stream) => stream,
+            Err(error) => { last_error = Some(error); continue; }
+        };
+        stream.set_read_timeout(Some(timeout)).map_err(|error| format!("cannot set TLS read timeout: {error}"))?;
+        stream.set_write_timeout(Some(timeout)).map_err(|error| format!("cannot set TLS write timeout: {error}"))?;
+        let connection = ClientConnection::new(Arc::new(config.clone()), server_name.clone())
+            .map_err(|error| format!("TLS connection setup failed: {error}"))?;
+        let mut tls = StreamOwned::new(connection, stream);
+        tls.write_all(request.as_bytes()).map_err(|error| format!("HTTPS request write failed: {error}"))?;
+        tls.conn.send_close_notify();
+        tls.flush().map_err(|error| format!("HTTPS request flush failed: {error}"))?;
+        let mut response = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match tls.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    if response.len().saturating_add(count) > 8 * 1024 * 1024 {
+                        return Err("HTTPS response exceeds the 8 MiB safety limit".into());
+                    }
+                    response.extend_from_slice(&buffer[..count]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(error) => return Err(format!("HTTPS response read failed: {error}")),
+            }
+        }
+        return String::from_utf8(response).map_err(|error| format!("HTTPS response is not valid UTF-8: {error}"));
+    }
+    let error = last_error.map(|error| error.to_string()).unwrap_or_else(|| "no HTTPS endpoint succeeded".into());
+    Err(format!("HTTPS connection to '{server_host}:{port}' failed: {error}"))
 }
 
 fn decode_chunked_body(body: &[u8]) -> Result<Vec<u8>, String> {
@@ -2602,6 +2659,8 @@ mod tests {
         assert!(parse_http_url("http://2001:db8::1/").is_err());
         assert!(parse_http_url("http://example.com/a b").is_err());
         assert!(parse_http_url("http://[2001:db8::1]/").is_ok());
+        assert_eq!(parse_http_url("https://example.com/").unwrap().1, 443);
+        assert!(parse_http_url("https://example.com/").unwrap().4);
     }
 
     #[test]
@@ -2613,9 +2672,10 @@ mod tests {
     }
 
     #[test]
-    fn http_get_rejects_https_until_a_tls_transport_is_available() {
-        let error = run("web.http.get(\"https://example.com\")\n").unwrap_err();
-        assert_eq!(error.code, "HTTP_TLS_UNAVAILABLE");
+    fn https_url_uses_the_tls_transport_scheme() {
+        let parsed = parse_http_url("https://example.com/path").unwrap();
+        assert_eq!(parsed.1, 443);
+        assert_eq!(parsed.4, true);
     }
 
     #[derive(Debug)]
