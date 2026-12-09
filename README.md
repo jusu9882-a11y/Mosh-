@@ -117,7 +117,7 @@ The `net` and `web` namespaces provide synchronous, bounded client-side networki
 - `net.tcp.request(address, request, timeout_ms)` sends UTF-8 data over TCP and reads the response until the peer closes its write side.
 - `web.http.get(url, timeout_ms)` performs an HTTP/1.x GET and returns a dictionary containing `status`, `headers`, and `body`.
 
-Network timeouts must be between 1 and 60000 milliseconds. TCP and HTTP responses are limited to 8 MiB. The initial HTTP client supports plain `http://` only; HTTPS, certificate validation, redirects, WebSockets, UDP, and server sockets are not implemented yet. Network operations use the host's normal network permissions and are not a sandbox.
+Network timeouts must be between 1 and 60000 milliseconds (HTTP defaults to 10 seconds). TCP and HTTP responses are limited to 8 MiB. HTTP/1.0 and HTTP/1.1 are supported over both `http://` and `https://`; HTTPS uses Rustls and the WebPKI root set to validate server certificates and names. Redirects, compression, WebSockets, UDP, and server sockets are not implemented yet. Network operations use the host's normal network permissions and are not a sandbox.
 
 ## Namespaced standard-library modules
 
