@@ -1961,7 +1961,7 @@ impl Interpreter {
         match (module, name) {
             ("http", "get") => {
                 if !(1..=2).contains(&args.len()) { return Err(self.error("web.http.get() expects a URL and optional timeout milliseconds", span)); }
-                let Value::String(url) = &args[0] else { return Err(self.error("web.http.get() URL must be a string", span)); };
+                let Value::String(initial_url) = &args[0] else { return Err(self.error("web.http.get() URL must be a string", span)); };
                 let timeout_ms = match args.get(1) {
                     None => 10_000,
                     Some(Value::Integer(value)) => *value,
@@ -1970,24 +1970,51 @@ impl Interpreter {
                 if !(1..=60_000).contains(&timeout_ms) {
                     return Err(self.error("web.http.get() timeout must be between 1 and 60000 milliseconds", span));
                 }
-                let (host, port, host_header, target, use_tls) = parse_http_url(url)
-                    .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
-                let request = format!(
-                    "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-                );
-                let response = if use_tls {
-                    tls_http_request(&host, port, &request, Duration::from_millis(timeout_ms as u64))
-                        .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?
-                } else {
-                    let response = self.call_net("tcp", "request", vec![
-                        Value::String(format!("{host}:{port}")),
-                        Value::String(request),
-                        Value::Integer(timeout_ms),
-                    ], span)?;
-                    let Value::String(response) = response else { return Err(self.error("HTTP transport returned a non-text response", span)); };
-                    response
-                };
-                parse_http_response(&response).map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))
+                let timeout = Duration::from_millis(timeout_ms as u64);
+                let mut url = initial_url.clone();
+                for redirect_count in 0..=5 {
+                    let (host, port, host_header, target, use_tls) = parse_http_url(&url)
+                        .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                    let request = format!(
+                        "GET {target} HTTP/1.1\\r\\nHost: {host_header}\\r\\nUser-Agent: Mosh/0.1\\r\\nAccept: */*\\r\\nConnection: close\\r\\n\\r\\n"
+                    );
+                    let response = if use_tls {
+                        tls_http_request(&host, port, &request, timeout)
+                            .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?
+                    } else {
+                        let response = self.call_net("tcp", "request", vec![
+                            Value::String(format!("{host}:{port}")),
+                            Value::String(request),
+                            Value::Integer(timeout_ms),
+                        ], span)?;
+                        let Value::String(response) = response else { return Err(self.error("HTTP transport returned a non-text response", span)); };
+                        response
+                    };
+                    let parsed = parse_http_response(&response)
+                        .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                    let redirect = if let Value::Dict(result) = &parsed {
+                        let result = result.borrow();
+                        let status = match result.get("status") { Some(Value::Integer(status)) => *status, _ => 0 };
+                        let location = match result.get("headers") {
+                            Some(Value::Dict(headers)) => match headers.borrow().get("location") {
+                                Some(Value::String(location)) => Some(location.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if matches!(status, 301 | 302 | 303 | 307 | 308) { location } else { None }
+                    } else { None };
+                    if let Some(location) = redirect {
+                        if redirect_count == 5 {
+                            return Err(self.error_with_code(RuntimeErrorCode::Network, "HTTP redirect limit exceeded (maximum 5)", span));
+                        }
+                        url = resolve_http_redirect(&url, &location)
+                            .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                        continue;
+                    }
+                    return Ok(parsed);
+                }
+                Err(self.error_with_code(RuntimeErrorCode::Network, "HTTP redirect limit exceeded (maximum 5)", span))
             }
             _ => Err(self.error(&format!("unknown web function web.{module}.{name}"), span)),
         }
@@ -2218,6 +2245,52 @@ impl Interpreter {
     }
 }
 
+
+fn resolve_http_redirect(base_url: &str, location: &str) -> Result<String, String> {
+    let location = location.trim();
+    if location.is_empty() || location.chars().any(|character| character.is_ascii_control() || character.is_ascii_whitespace()) {
+        return Err("HTTP redirect contains an invalid Location value".into());
+    }
+    let (base_host, _base_port, base_host_header, base_target, use_tls) = parse_http_url(base_url)?;
+    let scheme = if use_tls { "https" } else { "http" };
+    let origin = format!("{scheme}://{base_host_header}");
+    let location = location.split('#').next().unwrap_or("");
+    if location.starts_with("http://") || location.starts_with("https://") {
+        parse_http_url(location)?;
+        return Ok(location.to_owned());
+    }
+    if location.starts_with("//") {
+        let absolute = format!("{scheme}:{location}");
+        parse_http_url(&absolute)?;
+        return Ok(absolute);
+    }
+    let base_path = base_target.split('?').next().unwrap_or("/");
+    let target = if location.starts_with('/') {
+        location.to_owned()
+    } else if location.starts_with('?') {
+        format!("{base_path}{location}")
+    } else {
+        let directory = base_path.rsplit_once('/').map(|(directory, _)| directory).unwrap_or("");
+        format!("{directory}/{location}")
+    };
+    let (path, query) = target.split_once('?').map(|(path, query)| (path, Some(query))).unwrap_or((&target, None));
+    let trailing_slash = path.ends_with('/');
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => { segments.pop(); }
+            value => segments.push(value),
+        }
+    }
+    let mut normalized = format!("/{}", segments.join("/"));
+    if trailing_slash && !normalized.ends_with('/') { normalized.push('/'); }
+    if let Some(query) = query { normalized.push('?'); normalized.push_str(query); }
+    let absolute = format!("{origin}{normalized}");
+    let _ = base_host;
+    parse_http_url(&absolute)?;
+    Ok(absolute)
+}
 
 fn parse_http_url(url: &str) -> Result<(String, u16, String, String, bool), String> {
     let (rest, use_tls) = if let Some(rest) = url.strip_prefix("http://") {
@@ -2658,6 +2731,31 @@ mod tests {
     fn http_chunked_decoder_validates_final_trailers() {
         assert!(decode_chunked_body(b"0\r\nTrailer: ok\r\n\r\n").is_ok());
         assert!(decode_chunked_body(b"0\r\nTrailer: missing-terminator\r\n").unwrap_err().contains("unterminated trailer section"));
+    }
+
+    #[test]
+    fn http_redirect_resolver_handles_absolute_root_relative_and_path_relative_locations() {
+        assert_eq!(
+            resolve_http_redirect("https://example.com/a/b/page?old=1", "../next").unwrap(),
+            "https://example.com/a/next"
+        );
+        assert_eq!(
+            resolve_http_redirect("https://example.com/a/b/page?old=1", "/rooted?q=2").unwrap(),
+            "https://example.com/rooted?q=2"
+        );
+        assert_eq!(
+            resolve_http_redirect("http://example.com/a/b/page", "?new=1").unwrap(),
+            "http://example.com/a/b/page?new=1"
+        );
+        assert_eq!(
+            resolve_http_redirect("http://example.com/a/page", "https://other.example/final").unwrap(),
+            "https://other.example/final"
+        );
+        assert_eq!(
+            resolve_http_redirect("https://example.com/a/page", "//other.example/final").unwrap(),
+            "https://example.com/other.example/final"
+        );
+        assert!(resolve_http_redirect("https://example.com/a", "bad path").is_err());
     }
 
     #[test]
