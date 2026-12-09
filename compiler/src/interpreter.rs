@@ -2272,12 +2272,13 @@ fn decode_chunked_body(body: &[u8]) -> Result<Vec<u8>, String> {
         cursor = line_end + 2;
         if size == 0 { return Ok(output); }
         let end = cursor.checked_add(size).ok_or("chunked HTTP body size overflow")?;
-        if end + 2 > body.len() || &body[end..end + 2] != b"\r\n" {
+        let framed_end = end.checked_add(2).ok_or("chunked HTTP body framing overflow")?;
+        if framed_end > body.len() || &body[end..framed_end] != b"\r\n" {
             return Err("truncated chunked HTTP body".into());
         }
         output.extend_from_slice(&body[cursor..end]);
         if output.len() > 8 * 1024 * 1024 { return Err("HTTP body exceeds the 8 MiB safety limit".into()); }
-        cursor = end + 2;
+        cursor = framed_end;
     }
 }
 
@@ -2518,6 +2519,12 @@ mod tests {
         let response = parse_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").unwrap();
         let Value::Dict(response) = response else { panic!("expected HTTP response dictionary"); };
         assert_eq!(response.borrow().get("body"), Some(&Value::String("hello".into())));
+    }
+
+    #[test]
+    fn http_chunked_decoder_rejects_invalid_size_and_truncated_frames() {
+        assert!(decode_chunked_body(b"z\\r\\nhello\\r\\n0\\r\\n\\r\\n").unwrap_err().contains("malformed chunk size"));
+        assert!(decode_chunked_body(b"5\\r\\nhelloX").unwrap_err().contains("truncated chunked HTTP body"));
     }
 
     #[test]
