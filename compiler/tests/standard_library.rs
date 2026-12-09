@@ -199,6 +199,57 @@ fn standard_environment_module_supports_defaults_and_executable_lookup() {
 }
 
 #[test]
+fn legacy_file_builtins_are_confined_to_the_filesystem_sandbox() {
+    let root = std::env::temp_dir().join(format!("mosh-legacy-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let outside = root.parent().unwrap().join("mosh-legacy-escape.txt");
+    let _ = fs::remove_file(&outside);
+
+    let source = "write_text(\"inside.txt\", \"safe\")\n[read_text(\"inside.txt\"), file_exists(\"inside.txt\"), is_file(\"inside.txt\"), file_size(\"inside.txt\")]\n";
+    assert_eq!(
+        run_with_root(source, &root),
+        run("[\"safe\", true, true, 4]\n"),
+    );
+
+    let absolute = format!("write_text({:?}, \"escape\")\n", outside.to_string_lossy());
+    for source in [
+        "write_text(\"../mosh-legacy-escape.txt\", \"escape\")\n",
+        absolute.as_str(),
+        "create_dir(\"../mosh-legacy-escape-dir\")\n",
+        "list_dir(\"../\")\n",
+    ] {
+        let tokens = lexer::tokenize(source).unwrap();
+        let program = parser::parse(&tokens).unwrap();
+        let error = Interpreter::with_fs_root(&root).unwrap().execute(&program).unwrap_err();
+        assert!(error.message.contains("do not escape the filesystem sandbox"));
+    }
+
+    assert!(!outside.exists());
+    assert!(!outside.with_file_name("mosh-legacy-escape-dir").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn module_imports_cannot_escape_the_filesystem_sandbox() {
+    let parent = std::env::temp_dir().join(format!("mosh-import-sandbox-{}", std::process::id()));
+    let root = parent.join("root");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(parent.join("outside.mosh"), "let secret = 42\n").unwrap();
+    let main = root.join("main.mosh");
+    fs::write(&main, "").unwrap();
+
+    let tokens = lexer::tokenize("import \"../outside.mosh\" as outside\noutside.secret\n").unwrap();
+    let program = parser::parse(&tokens).unwrap();
+    let mut interpreter = Interpreter::with_fs_root(&root).unwrap();
+    interpreter.set_source_path(&main);
+    let error = interpreter.execute(&program).unwrap_err();
+    assert!(error.message.contains("outside the filesystem sandbox"));
+
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
 fn standard_modules_reject_unknown_functions_and_invalid_arguments() {
     let unknown = lexer::tokenize("std.strings.not_a_function(\"x\")\n").unwrap();
     let program = parser::parse(&unknown).unwrap();
