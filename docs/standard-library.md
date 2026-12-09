@@ -79,3 +79,18 @@ File operations are confined to the interpreter's configured filesystem root. Pa
 ## Availability and security
 
 Filesystem operations and module imports are confined to the configured filesystem root. This does not isolate programs from unrelated host capabilities such as environment variables or network access. The standard library does not yet provide asynchronous I/O, a portable permission model, binary file APIs, or a stable cross-platform file-handle abstraction.
+
+
+## Networking — \`net\`
+
+- \`dns.resolve(host, port)\` resolves a host and returns a sorted list of socket-address strings.
+- \`tcp.request(address, request_text, timeout_ms)\` opens a TCP connection, sends UTF-8 request text, shuts down the write side, and reads the peer's response.
+
+TCP timeouts must be between 1 and 60,000 milliseconds. Responses are limited to 8 MiB and must be valid UTF-8. This is synchronous blocking I/O.
+
+## HTTP — \`web.http\`
+
+- \`get(url)\` performs an HTTP GET with a default 10-second timeout.
+- \`get(url, timeout_ms)\` allows an explicit timeout from 1 to 60,000 milliseconds.
+
+The result is a dictionary with \`status\` (integer), \`headers\` (dictionary with lowercase header names), and \`body\` (UTF-8 string). The current transport supports HTTP/1.0 and HTTP/1.1 over plain HTTP only; HTTPS/TLS, redirects, compression, and asynchronous requests are not yet implemented. Chunked transfer encoding and Content-Length framing are validated, conflicting or duplicate framing headers are rejected, and response data is subject to an 8 MiB safety limit. Network calls use the host process's network permissions and are not restricted by the filesystem root.
