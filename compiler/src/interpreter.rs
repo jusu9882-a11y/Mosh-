@@ -2753,7 +2753,7 @@ mod tests {
         );
         assert_eq!(
             resolve_http_redirect("https://example.com/a/page", "//other.example/final").unwrap(),
-            "https://example.com/other.example/final"
+            "https://other.example/final"
         );
         assert!(resolve_http_redirect("https://example.com/a", "bad path").is_err());
     }
