@@ -303,4 +303,34 @@ mod tests {
         // SAFETY: null_result is freed exactly once.
         unsafe { mosh_string_free(null_result) };
     }
+
+    #[test]
+    fn c_abi_rejects_null_source_and_null_camera_arguments() {
+        let runtime = mosh_runtime_new();
+        assert!(!runtime.is_null());
+
+        // SAFETY: null source is explicitly rejected before dereferencing.
+        let output = unsafe { mosh_runtime_eval(runtime, ptr::null()) };
+        assert!(!output.is_null());
+        // SAFETY: output is owned by the C ABI and released exactly once.
+        let json = unsafe { CStr::from_ptr(output) }.to_str().unwrap();
+        assert!(json.contains("source pointer is null"), "{json}");
+        unsafe { mosh_string_free(output) };
+
+        // SAFETY: null runtime and null data are explicitly rejected.
+        assert!(!unsafe {
+            mosh_runtime_submit_camera_frame(
+                ptr::null_mut(), 1, 1, 0, 0, 1, 1, [1u8].as_ptr(), 1
+            )
+        });
+        // SAFETY: runtime is live; null pixel pointer is rejected before use.
+        assert!(!unsafe {
+            mosh_runtime_submit_camera_frame(
+                runtime, 1, 1, 0, 0, 1, 1, ptr::null(), 1
+            )
+        });
+        // SAFETY: runtime was created by this test and is freed exactly once.
+        unsafe { mosh_runtime_free(runtime) };
+    }
+
 }
