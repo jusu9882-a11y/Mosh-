@@ -1976,7 +1976,7 @@ impl Interpreter {
                     let (host, port, host_header, target, use_tls) = parse_http_url(&url)
                         .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
                     let request = format!(
-                        "GET {target} HTTP/1.1\\r\\nHost: {host_header}\\r\\nUser-Agent: Mosh/0.1\\r\\nAccept: */*\\r\\nConnection: close\\r\\n\\r\\n"
+                        "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
                     );
                     let response = if use_tls {
                         tls_http_request(&host, port, &request, timeout)
