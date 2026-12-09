@@ -2721,12 +2721,12 @@ mod tests {
         let server = std::thread::spawn(move || {
             for (expected_path, response) in [
                 (
-                    "GET /start HTTP/1.1\\r\\n",
-                    &b"HTTP/1.1 302 Found\\r\\nLocation: /final\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n"[..],
+                    "GET /start HTTP/1.1\r\n",
+                    &b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
                 ),
                 (
-                    "GET /final HTTP/1.1\\r\\n",
-                    &b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok"[..],
+                    "GET /final HTTP/1.1\r\n",
+                    &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"[..],
                 ),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -2738,7 +2738,7 @@ mod tests {
                 stream.write_all(response).unwrap();
             }
         });
-        let source = format!("web.http.get(\\\"http://{address}/start\\\", 2000)\\n");
+        let source = format!("web.http.get(\"http://{address}/start\", 2000)\n");
         let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
         assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
         assert_eq!(response.borrow().get("body"), Some(&Value::String("ok".into())));
