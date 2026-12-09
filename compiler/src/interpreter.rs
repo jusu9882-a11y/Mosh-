@@ -3568,20 +3568,20 @@ len(mounts) + len(alias_mounts)
             let mut tls = StreamOwned::new(connection, socket);
             let mut request = Vec::new();
             let mut byte = [0u8; 1];
-            while !request.ends_with(b"\\r\\n\\r\\n") {
+            while !request.ends_with(b"\r\n\r\n") {
                 let count = tls.read(&mut byte).unwrap();
                 assert_ne!(count, 0, "client closed before sending HTTP headers");
                 request.extend_from_slice(&byte[..count]);
                 assert!(request.len() < 8192, "request headers unexpectedly large");
             }
-            assert!(request.starts_with(b"GET /tls-check HTTP/1.1\\r\\n"));
-            tls.write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 7\\r\\nConnection: close\\r\\n\\r\\nverified").unwrap();
+            assert!(request.starts_with(b"GET /tls-check HTTP/1.1\r\n"));
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nverified").unwrap();
             tls.conn.send_close_notify();
             tls.flush().unwrap();
         });
 
         let request = format!(
-            "GET /tls-check HTTP/1.1\\r\\nHost: localhost:{port}\\r\\nConnection: close\\r\\n\\r\\n"
+            "GET /tls-check HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
         );
         let response = tls_http_request_with_roots(
             "localhost",
