@@ -145,9 +145,7 @@ fn standard_file_module_creates_directories_and_reports_missing_paths() {
     ));
     let nested = root.join("nested").join("child");
     let source = format!(
-        "let dir = {:?}\n\\
-         std.files.create_dir(dir)\n\\
-         [std.files.exists(dir), std.files.is_dir(dir), std.files.is_file(dir), std.files.list_dir({:?})]\n",
+        "let dir = {:?}\\nstd.files.create_dir(dir)\\n[std.files.exists(dir), std.files.is_dir(dir), std.files.is_file(dir), std.files.list_dir({:?})]\\n",
         nested.to_string_lossy().as_ref(),
         root.to_string_lossy().as_ref()
     );
