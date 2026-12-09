@@ -258,6 +258,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn allocation_failure_is_reported_without_constructing_invalid_memory() {
+        struct FailingAllocator;
+
+        unsafe impl MemoryAllocator for FailingAllocator {
+            unsafe fn allocate(&self, _layout: Layout) -> *mut u8 {
+                std::ptr::null_mut()
+            }
+
+            unsafe fn deallocate(&self, _pointer: NonNull<u8>, _layout: Layout) {
+                panic!("deallocate must not run when allocation fails");
+            }
+        }
+
+        let result = Allocation::zeroed_with_allocator(64, 8, Arc::new(FailingAllocator));
+        assert!(matches!(
+            result,
+            Err(AllocationError::OutOfMemory { size: 64, align: 8 })
+        ));
+    }
+
+    #[test]
+    fn rejects_size_overflow_in_memory_ranges() {
+        let allocation = Allocation::zeroed(8, 8).unwrap();
+        assert!(matches!(
+            allocation.read(usize::MAX, 1),
+            Err(AllocationError::OutOfBounds { .. })
+        ));
+        assert!(matches!(
+            allocation.read(usize::MAX - 1, usize::MAX),
+            Err(AllocationError::OutOfBounds { .. })
+        ));
+    }
+
+    #[test]
     fn allocates_storage_from_compiler_type_layout() {
         let ty = LayoutType::Struct {
             name: "Pair".into(),
