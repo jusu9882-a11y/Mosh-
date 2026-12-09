@@ -74,8 +74,8 @@ Path interpretation follows the host operating system.
 - \`exists(path)\`, \`is_file(path)\`, \`is_dir(path)\`
 - \`file_size(path)\`, \`create_dir(path)\`, \`list_dir(path)\`
 
-File operations use the permissions of the host process and are not sandboxed. Only run programs that you trust with access to the host filesystem. Text reads require valid UTF-8.
+File operations are confined to the interpreter's configured filesystem root. Paths must be non-empty relative paths and cannot traverse above that root. Symlinks resolving outside the root are rejected. The CLI defaults the root to its working directory; embedding applications can select a narrower root with `Interpreter::with_fs_root(path)`. Text reads require valid UTF-8.
 
 ## Availability and security
 
-The modules above are implemented in the current interpreter runtime. The standard library does not yet provide a sandbox, asynchronous I/O, a portable permission model, binary file APIs, or a stable cross-platform file-handle abstraction. These are separate future capabilities, not implied by the functions listed here.
+Filesystem operations and module imports are confined to the configured filesystem root. This does not isolate programs from unrelated host capabilities such as environment variables or network access. The standard library does not yet provide asynchronous I/O, a portable permission model, binary file APIs, or a stable cross-platform file-handle abstraction.
