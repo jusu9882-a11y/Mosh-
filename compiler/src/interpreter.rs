@@ -1556,7 +1556,7 @@ impl Interpreter {
                 let result = if name == "write_text" { dir.write(&sandbox_path, contents.as_bytes()) } else {
                     let mut options = cap_std::fs::OpenOptions::new();
                     options.create(true).append(true).write(true);
-                    options.open(&sandbox_path).and_then(|mut file| file.write_all(contents.as_bytes()))
+                    dir.open_with(&sandbox_path, &options).and_then(|mut file| file.write_all(contents.as_bytes()))
                 };
                 result.map(|_| Value::Nil).map_err(|e| self.error(&format!("{name}() failed for '{path}': {e}"), span))
             }
