@@ -79,6 +79,7 @@ pub enum OwnershipError {
     ReadWhileExclusivelyBorrowed(Place),
     ConflictingBorrow(Place),
     UnknownBorrow(BorrowId),
+    BorrowIdExhausted,
     BorrowedValueAtScopeExit(Place),
     OwnerOutOfScope(Place),
 }
@@ -92,6 +93,7 @@ impl fmt::Display for OwnershipError {
             Self::ReadWhileExclusivelyBorrowed(place) => write!(f, "cannot read '{}' while it is mutably borrowed", place.root),
             Self::ConflictingBorrow(place) => write!(f, "conflicting borrow of '{}'", place.root),
             Self::UnknownBorrow(id) => write!(f, "unknown borrow handle {}", id.0),
+            Self::BorrowIdExhausted => write!(f, "borrow identifier space exhausted"),
             Self::BorrowedValueAtScopeExit(place) => write!(f, "cannot end the scope of '{}' while it is borrowed", place.root),
             Self::OwnerOutOfScope(place) => write!(f, "owner '{}' is out of scope", place.root),
         }
@@ -160,9 +162,10 @@ impl OwnershipState {
         if self.check_borrow_conflict(&place, kind) {
             return Err(OwnershipError::ConflictingBorrow(place));
         }
+        let next_borrow_id = self.next_borrow_id.checked_add(1)
+            .ok_or(OwnershipError::BorrowIdExhausted)?;
         let id = BorrowId(self.next_borrow_id);
-        self.next_borrow_id = self.next_borrow_id.checked_add(1)
-            .expect("borrow identifier space exhausted");
+        self.next_borrow_id = next_borrow_id;
         self.borrows.insert(id, (place, kind));
         Ok(id)
     }
@@ -229,6 +232,15 @@ impl OwnershipState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrow_identifier_exhaustion_returns_an_error_without_panicking() {
+        let mut state = OwnershipState::new();
+        state.next_borrow_id = u64::MAX;
+        let result = state.borrow(Place::new("value"), BorrowKind::Shared);
+        assert_eq!(result, Err(OwnershipError::BorrowIdExhausted));
+        assert_eq!(state.active_borrow_count(), 0);
+    }
 
     #[test]
     fn moving_a_binding_rejects_later_reads_until_reinitialized() {
