@@ -2311,7 +2311,6 @@ fn tls_http_request(host: &str, port: u16, request: &str, timeout: Duration) -> 
             .map_err(|error| format!("TLS connection setup failed: {error}"))?;
         let mut tls = StreamOwned::new(connection, stream);
         tls.write_all(request.as_bytes()).map_err(|error| format!("HTTPS request write failed: {error}"))?;
-        tls.conn.send_close_notify();
         tls.flush().map_err(|error| format!("HTTPS request flush failed: {error}"))?;
         let mut response = Vec::new();
         let mut buffer = [0u8; 8192];
