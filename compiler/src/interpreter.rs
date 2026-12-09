@@ -2748,7 +2748,7 @@ mod tests {
             assert!(request.starts_with("POST /submit HTTP/1.1\r\n"));
             assert!(request.contains("Content-Length: 5\r\n"));
             assert!(request.ends_with("\r\nhello"));
-            stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 7\r\nConnection: close\r\n\r\naccepted").unwrap();
+            stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 8\r\nConnection: close\r\n\r\naccepted").unwrap();
         });
         let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
         let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
