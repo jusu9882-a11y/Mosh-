@@ -1597,14 +1597,14 @@ impl Interpreter {
                 if !(1..=2).contains(&args.len()) {
                     return Err(self.error("assert() expects a condition and an optional message", span));
                 }
+                let message = match args.get(1) {
+                    Some(Value::String(message)) => message.as_str(),
+                    Some(_) => return Err(self.error("assert() message must be a string", span)),
+                    None => "assertion failed",
+                };
                 if self.truthy(&args[0]) {
                     Ok(Value::Nil)
                 } else {
-                    let message = match args.get(1) {
-                        Some(Value::String(message)) => message.as_str(),
-                        Some(_) => return Err(self.error("assert() message must be a string", span)),
-                        None => "assertion failed",
-                    };
                     Err(self.error(message, span))
                 }
             }
