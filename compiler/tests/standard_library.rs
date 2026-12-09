@@ -239,7 +239,9 @@ fn module_imports_cannot_escape_the_filesystem_sandbox() {
     let main = root.join("main.mosh");
     fs::write(&main, "").unwrap();
 
-    let tokens = lexer::tokenize("import \"outside-link.mosh\" as outside\noutside.secret\n").unwrap();
+    let tokens = lexer::tokenize(r#"import "outside-link.mosh" as outside
+outside.secret
+"#).unwrap();
     let program = parser::parse(&tokens).unwrap();
     let mut interpreter = Interpreter::with_fs_root(&root).unwrap();
     interpreter.set_source_path(&main);
