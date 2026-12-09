@@ -265,7 +265,7 @@ Use assert() in a .mosh file and run it with the test command:
 
 ~~~mosh
 assert(2 + 2 == 4)
-assert(std.stats.mean([2, 4, 6]) == 4, "mean calculation failed")
+assert(std.stats.mean([2, 4, 6]) == 4.0, "mean calculation failed")
 print("All checks passed")
 ~~~
 
