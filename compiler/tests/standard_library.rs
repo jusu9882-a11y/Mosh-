@@ -10,6 +10,13 @@ fn run(source: &str) -> Value {
     Interpreter::new().execute(&program).expect("Mosh source should execute")
 }
 
+fn run_with_root(source: &str, root: &std::path::Path) -> Value {
+    let tokens = lexer::tokenize(source).expect("Mosh source should tokenize");
+    let program = parser::parse(&tokens).expect("Mosh source should parse");
+    Interpreter::with_fs_root(root).expect("filesystem sandbox should open")
+        .execute(&program).expect("Mosh source should execute")
+}
+
 #[test]
 fn standard_string_module_exposes_consistent_string_operations() {
     assert_eq!(
@@ -116,18 +123,14 @@ fn standard_file_module_reads_writes_appends_and_lists_files() {
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&root).unwrap();
-    let file = root.join("notes.txt");
-    let source = format!(
-        "let dir = {:?}\n\
-         let file = std.paths.join(dir, \"notes.txt\")\n\
+    let source =
+        "let file = \"notes.txt\"\n\
          std.files.write_text(file, \"hello\")\n\
          std.files.append_text(file, \" mosh\")\n\
          let contents = std.files.read_text(file)\n\
-         let names = std.files.list_dir(dir)\n\
-         [contents, std.files.exists(file), std.files.is_file(file), std.files.file_size(file), names[0]]\n",
-        root.to_string_lossy().as_ref()
-    );
-    let result = run(&source);
+         let names = std.files.list_dir(\".\")\n\
+         [contents, std.files.exists(file), std.files.is_file(file), std.files.file_size(file), names[0]]\n";
+    let result = run_with_root(source, &root);
     assert_eq!(
         result,
         run("[\"hello mosh\", true, true, 10, \"notes.txt\"]\n")
@@ -144,22 +147,18 @@ fn standard_file_module_creates_directories_and_reports_missing_paths() {
         NEXT_ID.fetch_add(1, Ordering::Relaxed)
     ));
     let nested = root.join("nested").join("child");
-    let source = format!(
-        "let dir = {:?}\nstd.files.create_dir(dir)\n[std.files.exists(dir), std.files.is_dir(dir), std.files.is_file(dir), std.files.list_dir({:?})]\n",
-        nested.to_string_lossy().as_ref(),
-        root.to_string_lossy().as_ref()
-    );
-    let result = run(&source);
+    let source =
+        "let dir = \"nested/child\"\nstd.files.create_dir(dir)\n[std.files.exists(dir), std.files.is_dir(dir), std.files.is_file(dir), std.files.list_dir(\".\")]\n";
+    let result = run_with_root(source, &root);
     assert_eq!(
         result,
         run("[true, true, false, [\"nested\"]]\n")
     );
 
-    let missing = nested.join("missing.txt");
-    let source = format!("std.files.read_text({:?})\n", missing.to_string_lossy().as_ref());
-    let tokens = lexer::tokenize(&source).unwrap();
+    let source = "std.files.read_text(\"nested/child/missing.txt\")\n";
+    let tokens = lexer::tokenize(source).unwrap();
     let program = parser::parse(&tokens).unwrap();
-    let error = Interpreter::new().execute(&program).unwrap_err();
+    let error = Interpreter::with_fs_root(&root).unwrap().execute(&program).unwrap_err();
     assert!(error.message.contains("cannot read text file"));
 
     fs::remove_dir_all(root).unwrap();
@@ -185,4 +184,46 @@ fn standard_modules_reject_unknown_functions_and_invalid_arguments() {
     let program = parser::parse(&bad_stats).unwrap();
     let error = Interpreter::new().execute(&program).unwrap_err();
     assert!(error.message.contains("must not be empty"));
+}
+
+#[test]
+fn standard_file_module_rejects_absolute_and_parent_traversal_paths() {
+    let root = std::env::temp_dir().join(format!("mosh-stdlib-sandbox-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let outside = root.parent().unwrap().join("mosh-sandbox-escape-should-not-exist.txt");
+    let _ = fs::remove_file(&outside);
+
+    let absolute_source = format!("std.files.write_text({:?}, \"escape\")\n", outside.to_string_lossy());
+    for source in [
+        "std.files.write_text(\"../mosh-sandbox-escape-should-not-exist.txt\", \"escape\")\n",
+        absolute_source.as_str(),
+    ] {
+        let tokens = lexer::tokenize(source).unwrap();
+        let program = parser::parse(&tokens).unwrap();
+        let error = Interpreter::with_fs_root(&root).unwrap().execute(&program).unwrap_err();
+        assert!(error.message.contains("do not escape the filesystem sandbox"));
+    }
+    assert!(!outside.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn standard_file_module_cannot_follow_symlink_outside_sandbox() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!("mosh-stdlib-symlink-root-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("mosh-stdlib-symlink-outside-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    symlink(&outside, root.join("outside-link")).unwrap();
+
+    let tokens = lexer::tokenize("std.files.write_text(\"outside-link/escaped.txt\", \"no\")\n").unwrap();
+    let program = parser::parse(&tokens).unwrap();
+    let result = Interpreter::with_fs_root(&root).unwrap().execute(&program);
+    assert!(result.is_err(), "symlink traversal outside the sandbox must fail");
+    assert!(!outside.join("escaped.txt").exists());
+
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
 }
