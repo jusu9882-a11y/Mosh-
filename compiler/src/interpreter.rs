@@ -1959,25 +1959,43 @@ impl Interpreter {
 
     fn call_web(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match (module, name) {
-            ("http", "get") => {
-                if !(1..=2).contains(&args.len()) { return Err(self.error("web.http.get() expects a URL and optional timeout milliseconds", span)); }
-                let Value::String(initial_url) = &args[0] else { return Err(self.error("web.http.get() URL must be a string", span)); };
-                let timeout_ms = match args.get(1) {
+            ("http", "get") | ("http", "post") => {
+                let is_post = name == "post";
+                let expected_min = if is_post { 2 } else { 1 };
+                let expected_max = if is_post { 3 } else { 2 };
+                if args.len() < expected_min || args.len() > expected_max {
+                    let signature = if is_post { "web.http.post() expects a URL, UTF-8 body, and optional timeout milliseconds" } else { "web.http.get() expects a URL and optional timeout milliseconds" };
+                    return Err(self.error(signature, span));
+                }
+                let Value::String(initial_url) = &args[0] else { return Err(self.error("HTTP URL must be a string", span)); };
+                let mut method = if is_post { "POST" } else { "GET" };
+                let mut body = if is_post {
+                    let Value::String(body) = &args[1] else { return Err(self.error("web.http.post() body must be a string", span)); };
+                    body.clone()
+                } else { String::new() };
+                let timeout_arg = if is_post { args.get(2) } else { args.get(1) };
+                let timeout_ms = match timeout_arg {
                     None => 10_000,
                     Some(Value::Integer(value)) => *value,
-                    Some(_) => return Err(self.error("web.http.get() timeout must be an integer", span)),
+                    Some(_) => return Err(self.error("HTTP timeout must be an integer", span)),
                 };
                 if !(1..=60_000).contains(&timeout_ms) {
-                    return Err(self.error("web.http.get() timeout must be between 1 and 60000 milliseconds", span));
+                    return Err(self.error("HTTP timeout must be between 1 and 60000 milliseconds", span));
                 }
                 let timeout = Duration::from_millis(timeout_ms as u64);
                 let mut url = initial_url.clone();
                 for redirect_count in 0..=5 {
                     let (host, port, host_header, target, use_tls) = parse_http_url(&url)
                         .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
-                    let request = format!(
-                        "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                    let mut request = format!(
+                        "{method} {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n"
                     );
+                    if method == "POST" {
+                        request.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+                        request.push_str(&format!("Content-Length: {}\r\n", body.as_bytes().len()));
+                    }
+                    request.push_str("\r\n");
+                    request.push_str(&body);
                     let response = if use_tls {
                         tls_http_request(&host, port, &request, timeout)
                             .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?
@@ -2002,11 +2020,15 @@ impl Interpreter {
                             },
                             _ => None,
                         };
-                        if matches!(status, 301 | 302 | 303 | 307 | 308) { location } else { None }
+                        if matches!(status, 301 | 302 | 303 | 307 | 308) { Some((status, location)) } else { None }
                     } else { None };
-                    if let Some(location) = redirect {
+                    if let Some((status, Some(location))) = redirect {
                         if redirect_count == 5 {
                             return Err(self.error_with_code(RuntimeErrorCode::Network, "HTTP redirect limit exceeded (maximum 5)", span));
+                        }
+                        if method == "POST" && matches!(status, 301 | 302 | 303) {
+                            method = "GET";
+                            body.clear();
                         }
                         url = resolve_http_redirect(&url, &location)
                             .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
@@ -2711,6 +2733,28 @@ mod tests {
         assert_eq!(response.get("body"), Some(&Value::String("hello".into())));
         let Some(Value::Dict(headers)) = response.get("headers") else { panic!("expected response headers"); };
         assert_eq!(headers.borrow().get("content-type"), Some(&Value::String("text/plain".into())));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_post_sends_utf8_body_and_parses_response() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /submit HTTP/1.1\r\n"));
+            assert!(request.contains("Content-Length: 5\r\n"));
+            assert!(request.ends_with("\r\nhello"));
+            stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 7\r\nConnection: close\r\n\r\naccepted").unwrap();
+        });
+        let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        let response = response.borrow();
+        assert_eq!(response.get("status"), Some(&Value::Integer(201)));
+        assert_eq!(response.get("body"), Some(&Value::String("accepted".into())));
         server.join().unwrap();
     }
 
