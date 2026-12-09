@@ -66,6 +66,13 @@ fn standard_math_and_statistics_modules_return_finite_results() {
 }
 
 #[test]
+fn standard_statistics_avoid_intermediate_overflow_for_large_finite_inputs() {
+    let max = "1.7976931348623157e308";
+    assert_eq!(run(&format!("std.stats.mean([{max}, {max}])\\n")), Value::Float(f64::MAX));
+    assert_eq!(run(&format!("std.stats.median([{max}, {max}])\\n")), Value::Float(f64::MAX));
+}
+
+#[test]
 fn standard_json_module_round_trips_nested_values() {
     let result = run(
         "let original = {\"name\": \"Mosh\", \"version\": 1, \"active\": true, \"items\": [2, 3]}\n\
