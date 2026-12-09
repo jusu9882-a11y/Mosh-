@@ -62,7 +62,7 @@ jobs:
       - name: Run exception handling example
         run: cargo run --bin mosh -- run ../examples/exceptions.mosh
       - name: Run module import example
-        run: cargo run --bin mosh -- run ../examples/modules.mosh
+        run: cd .. && cargo run --manifest-path compiler/Cargo.toml --bin mosh -- run examples/modules.mosh
       - name: Run standard library example
         run: cargo run --bin mosh -- run ../examples/standard_library.mosh
       - name: Run namespaced standard library example
