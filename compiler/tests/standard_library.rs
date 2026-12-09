@@ -68,8 +68,8 @@ fn standard_math_and_statistics_modules_return_finite_results() {
 #[test]
 fn standard_statistics_avoid_intermediate_overflow_for_large_finite_inputs() {
     let max = "1.7976931348623157e308";
-    assert_eq!(run(&format!("std.stats.mean([{max}, {max}])\\n")), Value::Float(f64::MAX));
-    assert_eq!(run(&format!("std.stats.median([{max}, {max}])\\n")), Value::Float(f64::MAX));
+    assert_eq!(run(&format!("std.stats.mean([{max}, {max}])\n")), Value::Float(f64::MAX));
+    assert_eq!(run(&format!("std.stats.median([{max}, {max}])\n")), Value::Float(f64::MAX));
 }
 
 #[test]
