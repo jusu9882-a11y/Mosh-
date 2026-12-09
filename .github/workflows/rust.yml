@@ -33,6 +33,10 @@ jobs:
         run: cargo check --all-targets
       - name: Build embeddable runtime library
         run: cargo build --lib
+      - name: Compile and run native C ABI consumer
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -I include tests/c_abi_smoke.c -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/c_abi_smoke
+          target/c_abi_smoke
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
       - name: Run Mosh assertion test file
