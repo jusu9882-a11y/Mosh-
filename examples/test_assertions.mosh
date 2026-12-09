@@ -1,6 +1,6 @@
 @ Basic executable regression tests for Mosh.
 assert(1 + 1 == 2)
-assert("mosh".upper() == "MOSH")
-assert(std.stats.mean([2, 4, 6]) == 4, "statistics mean failed")
-assert(std.stats.median((1, 9, 3, 7)) == 5, "statistics median failed")
+assert(upper("mosh") == "MOSH")
+assert(std.stats.mean([2, 4, 6]) == 4.0, "statistics mean failed")
+assert(std.stats.median((1, 9, 3, 7)) == 5.0, "statistics median failed")
 print("Mosh assertions passed")
