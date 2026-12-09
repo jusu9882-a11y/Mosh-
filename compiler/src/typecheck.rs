@@ -851,6 +851,10 @@ impl Checker {
                 arguments,
                 span,
             } => {
+                if is_std_stats_call(callee) {
+                    for argument in arguments { self.expression(argument); }
+                    return Type::Float;
+                }
                 if let Some(name) = std_module_builtin_call(callee) {
                     let synthetic = Expr::Call {
                         callee: Box::new(Expr::Identifier { name: name.to_owned(), span: expr_span(callee) }),
@@ -1288,6 +1292,14 @@ fn is_import_alias_expression(expression: &Expr, aliases: &HashSet<String>) -> b
 
 fn is_import_member_expression(expression: &Expr, aliases: &HashSet<String>) -> bool {
     matches!(expression, Expr::Member { object, .. } if is_import_alias_expression(object, aliases))
+}
+
+fn is_std_stats_call(expression: &Expr) -> bool {
+    let Expr::Member { object, name: function, .. } = expression else { return false; };
+    let Expr::Member { object: root, name: module, .. } = object.as_ref() else { return false; };
+    matches!(root.as_ref(), Expr::Identifier { name, .. } if name == "std")
+        && module == "stats"
+        && matches!(function.as_str(), "mean" | "median" | "variance" | "standard_deviation")
 }
 
 fn std_module_builtin_call(expression: &Expr) -> Option<&str> {
