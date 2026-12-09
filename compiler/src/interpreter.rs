@@ -2523,8 +2523,8 @@ mod tests {
 
     #[test]
     fn http_chunked_decoder_rejects_invalid_size_and_truncated_frames() {
-        assert!(decode_chunked_body(b"z\\r\\nhello\\r\\n0\\r\\n\\r\\n").unwrap_err().contains("malformed chunk size"));
-        assert!(decode_chunked_body(b"5\\r\\nhelloX").unwrap_err().contains("truncated chunked HTTP body"));
+        assert!(decode_chunked_body(b"z\r\nhello\r\n0\r\n\r\n").unwrap_err().contains("malformed chunk size"));
+        assert!(decode_chunked_body(b"5\r\nhelloX").unwrap_err().contains("truncated chunked HTTP body"));
     }
 
     #[test]
