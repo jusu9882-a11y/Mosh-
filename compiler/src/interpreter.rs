@@ -2283,15 +2283,25 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String, String, bool), Stri
 }
 
 fn tls_http_request(host: &str, port: u16, request: &str, timeout: Duration) -> Result<String, String> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    tls_http_request_with_roots(host, port, request, timeout, roots)
+}
+
+fn tls_http_request_with_roots(
+    host: &str,
+    port: u16,
+    request: &str,
+    timeout: Duration,
+    roots: rustls::RootCertStore,
+) -> Result<String, String> {
     use rustls::pki_types::ServerName;
-    use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+    use rustls::{ClientConfig, ClientConnection, StreamOwned};
     let server_host = host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host);
     let server_name = if let Ok(address) = server_host.parse::<std::net::IpAddr>() {
         ServerName::IpAddress(address.into())
     } else {
         ServerName::try_from(server_host.to_owned()).map_err(|error| format!("invalid TLS server name: {error}"))?
     };
-    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
     let addresses = (server_host, port).to_socket_addrs()
         .map_err(|error| format!("cannot resolve HTTPS host '{server_host}': {error}"))?
@@ -3531,6 +3541,61 @@ len(mounts) + len(alias_mounts)
         let error = run("function inspect(values: List):\n    for item in values:\n        push(item, 9)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
         assert!(error.message.contains("cannot iterate mutable nested collections through a shared reference"));
         assert_eq!(run("function total(values: List):\n    mut sum = 0\n    for item in values:\n        sum = sum + item\n    return sum\nlet items = [1, 2, 3]\ntotal(&items)\n").unwrap(), Value::Integer(6));
+    }
+
+    #[test]
+    fn https_get_completes_a_verified_tls_handshake_and_http_exchange() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+        use std::sync::Arc;
+
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let certificate: CertificateDer<'static> = certified.cert.der().clone();
+        let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate.clone()).unwrap();
+        let server_config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], private_key)
+            .unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let connection = ServerConnection::new(Arc::new(server_config)).unwrap();
+            let mut tls = StreamOwned::new(connection, socket);
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\\r\\n\\r\\n") {
+                let count = tls.read(&mut byte).unwrap();
+                assert_ne!(count, 0, "client closed before sending HTTP headers");
+                request.extend_from_slice(&byte[..count]);
+                assert!(request.len() < 8192, "request headers unexpectedly large");
+            }
+            assert!(request.starts_with(b"GET /tls-check HTTP/1.1\\r\\n"));
+            tls.write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 7\\r\\nConnection: close\\r\\n\\r\\nverified").unwrap();
+            tls.conn.send_close_notify();
+            tls.flush().unwrap();
+        });
+
+        let request = format!(
+            "GET /tls-check HTTP/1.1\\r\\nHost: localhost:{port}\\r\\nConnection: close\\r\\n\\r\\n"
+        );
+        let response = tls_http_request_with_roots(
+            "localhost",
+            port,
+            &request,
+            Duration::from_secs(3),
+            roots,
+        ).unwrap();
+        let Value::Dict(parsed) = parse_http_response(&response).unwrap() else {
+            panic!("expected parsed HTTP response");
+        };
+        assert_eq!(parsed.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(parsed.borrow().get("body"), Some(&Value::String("verified".into())));
+        server.join().unwrap();
     }
 
 }
