@@ -1960,7 +1960,10 @@ impl Interpreter {
         if values.is_empty() {
             return Err(self.error("statistics input must not be empty", span));
         }
-        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let count = values.len() as f64;
+        // Divide before summing so a valid mean of large finite inputs does not
+        // overflow merely because their unscaled sum would overflow.
+        let mean = values.iter().map(|value| value / count).sum::<f64>();
         let result = match name {
             "mean" => mean,
             "median" => {
@@ -1968,7 +1971,7 @@ impl Interpreter {
                 sorted.sort_by(f64::total_cmp);
                 let middle = sorted.len() / 2;
                 if sorted.len() % 2 == 0 {
-                    (sorted[middle - 1] + sorted[middle]) / 2.0
+                    sorted[middle - 1] / 2.0 + sorted[middle] / 2.0
                 } else {
                     sorted[middle]
                 }
