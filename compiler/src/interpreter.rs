@@ -1982,11 +1982,11 @@ impl Interpreter {
                     body.clone()
                 } else { String::new() };
                 let timeout_index = if is_post { 2 } else { 1 };
-                let headers_index = timeout_index + 1;
-                let timeout_ms = match args.get(timeout_index) {
-                    None => 10_000,
-                    Some(Value::Integer(value)) => *value,
-                    Some(_) => return Err(self.error("HTTP timeout must be an integer", span)),
+                let (timeout_ms, headers_index) = match args.get(timeout_index) {
+                    None => (10_000, timeout_index + 1),
+                    Some(Value::Integer(value)) => (*value, timeout_index + 1),
+                    Some(Value::Dict(_)) => (10_000, timeout_index),
+                    Some(_) => return Err(self.error("HTTP timeout must be an integer or headers must be a dictionary", span)),
                 };
                 if !(1..=60_000).contains(&timeout_ms) {
                     return Err(self.error("HTTP timeout must be between 1 and 60000 milliseconds", span));
