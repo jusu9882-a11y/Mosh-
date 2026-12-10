@@ -63,6 +63,7 @@ The Rust interpreter host API can invoke a validated `CFunctionDeclaration` thro
 
 - `CInt -> CInt` with one integer argument.
 - `CDouble -> CDouble` with one finite numeric argument.
+- `(CDouble, CDouble) -> CDouble` with two finite numeric arguments.
 
 Example Rust host setup:
 
