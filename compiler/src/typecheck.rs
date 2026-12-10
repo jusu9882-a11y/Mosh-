@@ -1894,4 +1894,37 @@ function main():
         assert!(checked("function increment(value: Int):\n    value = value + 1\nmut count = 4\nincrement(&mut count)\n").is_ok());
     }
 
+
+    #[test]
+    fn type_checks_registered_native_c_calls_and_rejects_bad_arguments() {
+        use super::check_with_c_functions;
+        use crate::c_abi::CFunctionDeclaration;
+        let tokens = tokenize("native_abs(12)\\nnative_pow(2.0, 5.0)\\n").unwrap();
+        let program = parse(&tokens).unwrap();
+        let bindings = vec![
+            ("native_abs".to_string(), CFunctionDeclaration::new("C", "libc.so.6", "abs", &["CInt"], "CInt").unwrap()),
+            ("native_pow".to_string(), CFunctionDeclaration::new("C", "libm.so.6", "pow", &["CDouble", "CDouble"], "CDouble").unwrap()),
+        ];
+        assert!(check_with_c_functions(&program, &bindings).is_ok());
+
+        let wrong = parse(&tokenize("native_abs(1.5)\\n").unwrap()).unwrap();
+        assert!(check_with_c_functions(&wrong, &bindings).unwrap_err().iter()
+            .any(|error| error.message.contains("expected Int")));
+    }
+
+    #[test]
+    fn type_checker_rejects_unsupported_native_c_signatures_and_duplicate_names() {
+        use super::check_with_c_functions;
+        use crate::c_abi::CFunctionDeclaration;
+        let program = parse(&tokenize("native_ptr(1)\\n").unwrap()).unwrap();
+        let pointer = CFunctionDeclaration::new("C", "libc.so.6", "puts", &["CPtr"], "CInt").unwrap();
+        assert!(check_with_c_functions(&program, &[("native_ptr".into(), pointer)]).unwrap_err()
+            .iter().any(|error| error.message.contains("not supported by the Mosh type checker")));
+
+        let integer = CFunctionDeclaration::new("C", "libc.so.6", "abs", &["CInt"], "CInt").unwrap();
+        let duplicates = vec![("native_abs".into(), integer.clone()), ("native_abs".into(), integer)];
+        assert!(check_with_c_functions(&program, &duplicates).unwrap_err()
+            .iter().any(|error| error.message.contains("duplicate function type declaration")));
+    }
+
 }
