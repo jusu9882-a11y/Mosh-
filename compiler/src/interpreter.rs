@@ -1,6 +1,6 @@
 use crate::ai::{AiBackend, AiError, AiGenerationRequest, AiRegistry};
 use crate::device::{DeviceRegistry, PermissionState};
-use crate::device_stream::LumaFrame;
+use crate::device_stream::{LumaFrame, SensorReading};
 use std::sync::{Arc, Mutex};
 use crate::lexer::{Span, TokenKind};
 use crate::parser::{Expr, Program, Stmt};
@@ -274,6 +274,7 @@ pub struct Interpreter {
     module_registry: ModuleRegistry,
     ai_registry: AiRegistry,
     camera_frame: Arc<Mutex<Option<LumaFrame>>>,
+    sensor_event: Arc<Mutex<Option<SensorReading>>>,
     /// Filesystem capability root used by std.files; paths are always relative to this directory.
     fs_root: PathBuf,
 }
@@ -352,6 +353,7 @@ impl Interpreter {
             module_registry: ModuleRegistry::new(),
             ai_registry: AiRegistry::unsupported(),
             camera_frame: Arc::new(Mutex::new(None)),
+            sensor_event: Arc::new(Mutex::new(None)),
             fs_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }
@@ -379,12 +381,16 @@ impl Interpreter {
         interpreter
     }
 
-    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>, fs_root: PathBuf) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame, fs_root }
+    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>, sensor_event: Arc<Mutex<Option<SensorReading>>>, fs_root: PathBuf) -> Self {
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame, sensor_event, fs_root }
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
         *self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = frame;
+    }
+
+    pub fn set_sensor_event(&mut self, event: Option<SensorReading>) {
+        *self.sensor_event.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = event;
     }
 
     pub fn set_source_path(&mut self, path: impl AsRef<Path>) {
@@ -445,7 +451,7 @@ impl Interpreter {
             &format!("{}: {error}", canonical.display()), span))?;
         self.import_stack.borrow_mut().push(canonical.clone());
         let module = Rc::new(RefCell::new(Interpreter::with_module_state(
-            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.ai_registry.clone(), self.camera_frame.clone(), self.fs_root.clone())));
+            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.ai_registry.clone(), self.camera_frame.clone(), self.sensor_event.clone(), self.fs_root.clone())));
         let execution = module.borrow_mut().execute(&program);
         self.import_stack.borrow_mut().pop();
         execution.map_err(|error| self.error(
@@ -948,7 +954,7 @@ impl Interpreter {
                         else { Err(self.error(&format!("std.{module} has no function '{name}'"), *span)) }
                     },
                     Value::DeviceModule(module) => {
-                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "list", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above", "threshold_mask", "regions"];
+                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "list", "latest", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above", "threshold_mask", "regions"];
                         if METHODS.contains(&name.as_str()) {
                             Ok(Value::DeviceFunction(module.clone(), name.clone()))
                         } else {
@@ -1111,6 +1117,17 @@ impl Interpreter {
                 components.push(Value::Dict(Rc::new(RefCell::new(fields))));
             }
             return Ok(Value::List(Rc::new(RefCell::new(components))));
+        }
+        if module == "sensors" && method == "latest" {
+            if !args.is_empty() { return Err(self.error("device.sensors.latest() expects no arguments", span)); }
+            let event = self.sensor_event.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+                .ok_or_else(|| self.error("no live sensor event is available; attach, start, and poll an Android sensor first", span))?;
+            let mut fields = HashMap::new();
+            fields.insert("type".into(), Value::Integer(event.sensor_type as i64));
+            fields.insert("timestamp_ns".into(), Value::Integer(i64::try_from(event.timestamp_ns).map_err(|_| self.error("sensor timestamp exceeds Mosh integer range", span))?));
+            fields.insert("accuracy".into(), Value::Integer(event.accuracy as i64));
+            fields.insert("values".into(), Value::List(Rc::new(RefCell::new(event.values.into_iter().map(|value| Value::Float(value as f64)).collect()))));
+            return Ok(Value::Dict(Rc::new(RefCell::new(fields))));
         }
         if module == "sensors" && method == "list" {
             if !args.is_empty() { return Err(self.error("device.sensors.list() expects no arguments", span)); }
