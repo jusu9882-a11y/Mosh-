@@ -3435,7 +3435,7 @@ mod tests {
 
     #[test]
     fn decodes_string_escapes_and_concatenates() {
-        assert_eq!(run("let name = \"Mo\\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
+        assert_eq!(run("let name = \"Mo\nsh\"\nname + \"!\"\n").unwrap(), Value::String("Mo\nsh!".into()));
     }
 
     #[test]
@@ -4122,7 +4122,7 @@ len(mounts) + len(alias_mounts)
             "C", "libc.so.6", "abs", &["CInt"], "CInt",
         ).unwrap();
         unsafe { vm.register_c_function("native_abs", abs) }.unwrap();
-        let source = "native_abs(-41)\\n";
+        let source = "native_abs(-41)\n";
         let program = parse(&tokenize(source).unwrap()).unwrap();
         assert_eq!(vm.execute(&program).unwrap(), Value::Integer(41));
 
@@ -4130,7 +4130,7 @@ len(mounts) + len(alias_mounts)
             "C", "libm.so.6", "cos", &["CDouble"], "CDouble",
         ).unwrap();
         unsafe { vm.register_c_function("native_cos", cos) }.unwrap();
-        let source = "native_cos(0.0)\\n";
+        let source = "native_cos(0.0)\n";
         let program = parse(&tokenize(source).unwrap()).unwrap();
         assert_eq!(vm.execute(&program).unwrap(), Value::Float(1.0));
     }
