@@ -56,6 +56,32 @@ Evaluation returns a JSON object with either ok: true and a string-valued value,
 - Never pass arbitrary or stale pointers to the ABI. Sensor submission requires a positive sensor type, 1–16 finite float values, and a live runtime. A rejected sensor reading does not replace the last accepted reading.
 - Panics are caught at the ABI boundary and converted to an error JSON result where possible.
 
+
+## Native C calls from the Rust embedding API
+
+The Rust interpreter host API can invoke a validated `CFunctionDeclaration` through `Interpreter::invoke_c_function`. The currently executable scalar adapters are intentionally narrow:
+
+- `CInt -> CInt` with one integer argument.
+- `CDouble -> CDouble` with one finite numeric argument.
+
+Example Rust host setup:
+
+```rust
+use moshc::c_abi::CFunctionDeclaration;
+use moshc::interpreter::{Interpreter, Value};
+
+let runtime = Interpreter::new();
+let declaration = CFunctionDeclaration::new(
+    "C", "libm.so.6", "cos", &["CDouble"], "CDouble"
+)?;
+let result = unsafe {
+    runtime.invoke_c_function(&declaration, &[Value::Float(0.0)])
+}?;
+assert_eq!(result, Value::Float(1.0));
+```
+
+This is an embedding-host API, not yet an `.mosh` source-language declaration or call. The embedding host must trust the named library and guarantee that the symbol really implements the declared C ABI; the call is unsafe because a mismatched native signature can cause undefined behavior. Pointer arguments, C strings, structs/unions, callbacks, variadic calls, multi-argument interpreter calls, and source-level `extern "C"` execution are not supported by this bridge.
+
 ## Device backends
 
 The default C ABI runtime uses the Linux/Android procfs/sysfs backend where available. The Android JNI wrapper injects an Android framework backend for battery telemetry and composes the procfs/sysfs backend for memory, CPU, and storage. Rust hosts can inject a custom DeviceBackend through Interpreter::with_device_backend.
