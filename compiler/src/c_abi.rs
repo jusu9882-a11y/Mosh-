@@ -163,4 +163,23 @@ mod tests {
         let signature = CAbiSignature::new(&[], "CVoid").unwrap();
         assert_eq!(signature.result, CAbiType::Void);
     }
+    #[test]
+    fn scalar_marshalling_checks_widths_and_normalizes_values() {
+        use super::CAbiScalar as V;
+        assert_eq!(CAbiType::Int.marshal_scalar(V::Signed(i32::MAX as i64)), Ok(V::Signed(i32::MAX as i64)));
+        assert!(CAbiType::Int.marshal_scalar(V::Signed(i32::MAX as i64 + 1)).is_err());
+        assert!(CAbiType::UChar.marshal_scalar(V::Unsigned(256)).is_err());
+        assert_eq!(CAbiType::Float.marshal_scalar(V::Float(1.1)), Ok(V::Float((1.1f64 as f32) as f64)));
+        assert!(CAbiType::Bool.marshal_scalar(V::Signed(1)).is_err());
+    }
+
+    #[test]
+    fn void_and_pointer_marshalling_are_explicit() {
+        use super::CAbiScalar as V;
+        assert_eq!(CAbiType::Void.marshal_scalar(V::Void), Ok(V::Void));
+        assert_eq!(CAbiType::Pointer.marshal_scalar(V::Pointer(0x1234)), Ok(V::Pointer(0x1234)));
+        assert!(CAbiType::Pointer.marshal_scalar(V::Unsigned(0x1234)).is_err());
+        assert!(CAbiType::Void.marshal_scalar(V::Signed(0)).is_err());
+    }
+
 }
