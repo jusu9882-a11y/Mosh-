@@ -151,10 +151,10 @@ pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeSubmitSensorEvent(
             Ok(length) if length > 0 && length as usize <= MAX_SENSOR_VALUES => length,
             _ => return 0,
         };
-        let copied = match env.convert_float_array(&values) {
-            Ok(values) if values.len() == array_len as usize => values,
-            _ => return 0,
-        };
+        let mut copied = vec![0.0f32; array_len as usize];
+        if env.get_float_array_region(&values, 0, &mut copied).is_err() {
+            return 0;
+        }
         let runtime = handle as usize as *mut MoshRuntime;
         // SAFETY: Kotlin serializes this update against evaluation and close.
         unsafe {
