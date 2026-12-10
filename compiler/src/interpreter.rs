@@ -404,7 +404,8 @@ impl Interpreter {
         }
         match (declaration.signature.parameters.as_slice(), declaration.signature.result) {
             ([crate::c_abi::CAbiType::Int], crate::c_abi::CAbiType::Int)
-            | ([crate::c_abi::CAbiType::Double], crate::c_abi::CAbiType::Double) => {}
+            | ([crate::c_abi::CAbiType::Double], crate::c_abi::CAbiType::Double)
+            | ([crate::c_abi::CAbiType::Double, crate::c_abi::CAbiType::Double], crate::c_abi::CAbiType::Double) => {}
             _ => return Err("registered Mosh C functions currently support only CInt -> CInt and CDouble -> CDouble".into()),
         }
         if self.c_functions.contains_key(name) || self.functions.contains_key(name) {
