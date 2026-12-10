@@ -886,11 +886,6 @@ pub fn parse_extern_c_declaration(tokens: &[Token]) -> Result<crate::c_abi::CFun
         start: 0, end: 0, line: 1, column: 1, end_line: 1, end_column: 1,
     });
     let mut index = 0usize;
-    let take = |index: &mut usize| -> Option<&Token> {
-        let token = tokens.get(*index)?;
-        *index += 1;
-        Some(token)
-    };
     let error = |message: &str, span: Span| ParseError { message: message.into(), span };
     let expect_kind = |index: &mut usize, kind: TokenKind, message: &str| -> Result<Token, ParseError> {
         let token = tokens.get(*index).ok_or_else(|| error(message, fallback))?;
