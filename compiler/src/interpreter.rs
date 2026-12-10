@@ -4114,4 +4114,43 @@ len(mounts) + len(alias_mounts)
         }.is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mosh_source_calls_registered_native_c_functions() {
+        let mut vm = Interpreter::new();
+        let abs = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libc.so.6", "abs", &["CInt"], "CInt",
+        ).unwrap();
+        unsafe { vm.register_c_function("native_abs", abs) }.unwrap();
+        let source = "native_abs(-41)\\n";
+        let program = parse(&tokenize(source).unwrap()).unwrap();
+        assert_eq!(vm.execute(&program).unwrap(), Value::Integer(41));
+
+        let cos = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libm.so.6", "cos", &["CDouble"], "CDouble",
+        ).unwrap();
+        unsafe { vm.register_c_function("native_cos", cos) }.unwrap();
+        let source = "native_cos(0.0)\\n";
+        let program = parse(&tokenize(source).unwrap()).unwrap();
+        assert_eq!(vm.execute(&program).unwrap(), Value::Float(1.0));
+    }
+
+    #[test]
+    fn native_c_registration_rejects_duplicate_and_unsupported_signatures() {
+        let mut vm = Interpreter::new();
+        let abs = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libc.so.6", "abs", &["CInt"], "CInt",
+        ).unwrap();
+        unsafe { vm.register_c_function("native_abs", abs.clone()) }.unwrap();
+        assert!(unsafe { vm.register_c_function("native_abs", abs) }.unwrap_err().contains("already registered"));
+        let no_args = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libc.so.6", "getpid", &[], "CInt",
+        ).unwrap();
+        assert!(unsafe { vm.register_c_function("native_pid", no_args) }.unwrap_err().contains("currently support"));
+        let bad_name = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libc.so.6", "abs", &["CInt"], "CInt",
+        ).unwrap();
+        assert!(unsafe { vm.register_c_function("not-valid", bad_name) }.unwrap_err().contains("valid identifier"));
+    }
+
 }
