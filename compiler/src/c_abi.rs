@@ -183,3 +183,56 @@ mod tests {
     }
 
 }
+
+
+/// Validated metadata for one external C function declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CFunctionDeclaration {
+    pub library: String,
+    pub symbol: String,
+    pub signature: CAbiSignature,
+}
+
+impl CFunctionDeclaration {
+    pub fn new(
+        abi: &str,
+        library: &str,
+        symbol: &str,
+        parameters: &[&str],
+        result: &str,
+    ) -> Result<Self, CAbiSignatureError> {
+        if abi != "C" {
+            return Err(CAbiSignatureError { message: format!("unsupported external ABI '{abi}'; expected 'C'") });
+        }
+        if library.trim().is_empty() || library.contains('\0') {
+            return Err(CAbiSignatureError { message: "native library path must be non-empty and contain no NUL bytes".into() });
+        }
+        let mut chars = symbol.chars();
+        let valid_start = chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic());
+        if !valid_start || !chars.all(|c| c == '_' || c.is_ascii_alphanumeric()) {
+            return Err(CAbiSignatureError { message: format!("invalid C function symbol '{symbol}'") });
+        }
+        let signature = CAbiSignature::new(parameters, result)?;
+        Ok(Self { library: library.into(), symbol: symbol.into(), signature })
+    }
+
+    pub fn requires_unsafe(&self) -> bool {
+        self.signature.requires_unsafe()
+    }
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::CFunctionDeclaration;
+
+    #[test]
+    fn validates_external_c_function_metadata() {
+        let decl = CFunctionDeclaration::new("C", "libm.so.6", "cos", &["CDouble"], "CDouble").unwrap();
+        assert_eq!(decl.symbol, "cos");
+        assert_eq!(decl.library, "libm.so.6");
+        assert!(!decl.requires_unsafe());
+        assert!(CFunctionDeclaration::new("Rust", "libm.so.6", "cos", &[], "CVoid").is_err());
+        assert!(CFunctionDeclaration::new("C", "", "cos", &[], "CVoid").is_err());
+        assert!(CFunctionDeclaration::new("C", "libm.so.6", "bad-symbol", &[], "CVoid").is_err());
+    }
+}
