@@ -112,8 +112,55 @@ struct Checker {
 }
 
 pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
+    check_with_c_functions(program, &[])
+}
+
+/// Type-check a Mosh program with externally registered C function signatures.
+/// Only signatures supported by the current interpreter bridge are accepted.
+pub fn check_with_c_functions(
+    program: &Program,
+    c_functions: &[(String, crate::c_abi::CFunctionDeclaration)],
+) -> Result<(), Vec<TypeError>> {
+    use crate::c_abi::CAbiType;
     let mut checker = Checker::default();
     checker.push_scope();
+
+    let synthetic_span = Span {
+        start: 0, end: 0, line: 1, column: 1, end_line: 1, end_column: 1,
+    };
+    for (name, declaration) in c_functions {
+        let parameters = match declaration.signature.parameters.as_slice() {
+            [CAbiType::Int] => vec![Type::Int],
+            [CAbiType::Double] => vec![Type::Float],
+            [CAbiType::Double, CAbiType::Double] => vec![Type::Float, Type::Float],
+            _ => {
+                checker.error(
+                    format!("C function '{name}' uses a signature not supported by the Mosh type checker"),
+                    synthetic_span,
+                );
+                continue;
+            }
+        };
+        let result = match declaration.signature.result {
+            CAbiType::Int => Type::Int,
+            CAbiType::Double => Type::Float,
+            _ => {
+                checker.error(
+                    format!("C function '{name}' has a return type not supported by the Mosh type checker"),
+                    synthetic_span,
+                );
+                continue;
+            }
+        };
+        if checker.functions.contains_key(name) {
+            checker.error(
+                format!("duplicate function type declaration for '{name}'"),
+                synthetic_span,
+            );
+        } else {
+            checker.functions.insert(name.clone(), FunctionType { parameters, result });
+        }
+    }
 
     // Function signatures are collected first, matching module-level
     // forward-reference and mutual-recursion name resolution.
