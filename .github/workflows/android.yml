@@ -47,6 +47,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Assemble Android host library with native Mosh runtimes
+      - name: Assemble Android host library
         working-directory: platform/android
         run: gradle :mosh-android:assembleDebug
+      - name: Assemble installable sensor demo APK
+        working-directory: platform/android
+        run: gradle :sensor-demo:assembleDebug
+      - name: Upload sensor demo APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mosh-android-sensor-demo
+          path: platform/android/sensor-demo/build/outputs/apk/debug/sensor-demo-debug.apk
+          if-no-files-found: error
+          retention-days: 14
