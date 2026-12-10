@@ -3878,6 +3878,61 @@ len(mounts) + len(alias_mounts)
     }
 
     #[test]
+    fn http_redirect_does_not_forward_sensitive_headers_to_another_origin() {
+        let destination = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination_address = destination.local_addr().unwrap();
+        let destination_server = std::thread::spawn(move || {
+            let (mut stream, _) = destination.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = stream.read(&mut byte).unwrap();
+                assert_ne!(count, 0, "redirected request ended before headers");
+                request.extend_from_slice(&byte[..count]);
+                assert!(request.len() < 8192);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /private HTTP/1.1\r\n"));
+            assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            assert!(!request.to_ascii_lowercase().contains("cookie:"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+
+        let source = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let source_address = source.local_addr().unwrap();
+        let source_server = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = stream.read(&mut byte).unwrap();
+                assert_ne!(count, 0, "initial request ended before headers");
+                request.extend_from_slice(&byte[..count]);
+                assert!(request.len() < 8192);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.to_ascii_lowercase().contains("authorization: bearer secret"));
+            assert!(request.to_ascii_lowercase().contains("cookie: session=secret"));
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{destination_address}/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let source = format!(
+            "web.http.get(\"http://{source_address}/start\", 3000, {{\"Authorization\": \"Bearer secret\", \"Cookie\": \"session=secret\"}})\n"
+        );
+        let result = run(&source).unwrap();
+        let Value::Dict(result) = result else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(result.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(result.borrow().get("body"), Some(&Value::String("ok".into())));
+        source_server.join().unwrap();
+        destination_server.join().unwrap();
+    }
+
+    #[test]
     fn https_get_completes_a_verified_tls_handshake_and_http_exchange() {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
