@@ -73,6 +73,29 @@ impl CLibrary {
         function();
         Ok(())
     }
+    /// Invoke a declaration using the currently supported C double(double) ABI.
+    ///
+    /// # Safety
+    /// The loaded library must be the library named by the declaration, and its
+    /// exported symbol must really have the declared C signature. Metadata
+    /// validation cannot prove that a native binary implements its declaration.
+    pub unsafe fn call_declared_f64_1(
+        &self,
+        declaration: &crate::c_abi::CFunctionDeclaration,
+        argument: f64,
+    ) -> Result<f64, String> {
+        use crate::c_abi::CAbiType;
+        if declaration.signature.parameters.as_slice() != [CAbiType::Double]
+            || declaration.signature.result != CAbiType::Double
+        {
+            return Err("declared C function signature is not supported by this call adapter; expected CDouble -> CDouble".into());
+        }
+        self.call_f64_1(
+            format!("{}\\0", declaration.symbol).as_bytes(),
+            argument,
+        )
+    }
+
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -87,6 +110,23 @@ mod tests {
         let result = unsafe { library.call_f64_1(b"cos\0", 0.0) }
             .expect("resolve and call abs");
         assert!((result - 1.0).abs() < 1e-12);
+    }
+
+
+    #[test]
+    fn invokes_a_function_through_validated_declaration_metadata() {
+        use crate::c_abi::CFunctionDeclaration;
+        let declaration = CFunctionDeclaration::new(
+            "C", "libm.so.6", "cos", &["CDouble"], "CDouble",
+        ).expect("valid declaration");
+        let library = unsafe { CLibrary::open("libm.so.6") }.expect("load libm");
+        let result = unsafe { library.call_declared_f64_1(&declaration, 0.0) }
+            .expect("call declared function");
+        assert!((result - 1.0).abs() < 1e-12);
+
+        let wrong = CFunctionDeclaration::new("C", "libm.so.6", "cos", &["CInt"], "CInt")
+            .expect("metadata is structurally valid");
+        assert!(unsafe { library.call_declared_f64_1(&wrong, 1.0) }.unwrap_err().contains("expected CDouble"));
     }
 
     #[test]
