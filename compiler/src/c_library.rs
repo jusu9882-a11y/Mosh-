@@ -74,3 +74,27 @@ impl CLibrary {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::CLibrary;
+
+    #[test]
+    fn loads_real_system_library_and_calls_exported_c_function() {
+        // Linux libm exports abs with the standard C int(int) signature.
+        let library = unsafe { CLibrary::open("libm.so.6") }
+            .expect("load the system math library");
+        let result = unsafe { library.call_i32_1(b"abs\\0", -37) }
+            .expect("resolve and call abs");
+        assert_eq!(result, 37);
+    }
+
+    #[test]
+    fn missing_symbol_returns_error_instead_of_panicking() {
+        let library = unsafe { CLibrary::open("libm.so.6") }
+            .expect("load the system math library");
+        let error = unsafe { library.call_i32_1(b"mosh_symbol_that_does_not_exist\\0", 1) }
+            .expect_err("missing symbols must be reported");
+        assert!(!error.is_empty());
+    }
+}
