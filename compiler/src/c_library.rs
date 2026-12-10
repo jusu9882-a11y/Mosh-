@@ -73,6 +73,29 @@ impl CLibrary {
         function();
         Ok(())
     }
+    /// Invoke a declaration with the C double(double, double) scalar ABI.
+    ///
+    /// # Safety
+    /// The loaded library and symbol must implement the exact declared signature.
+    pub unsafe fn call_declared_f64_2(
+        &self,
+        declaration: &crate::c_abi::CFunctionDeclaration,
+        arg0: f64,
+        arg1: f64,
+    ) -> Result<f64, String> {
+        use crate::c_abi::CAbiType;
+        if declaration.signature.parameters.as_slice() != [CAbiType::Double, CAbiType::Double]
+            || declaration.signature.result != CAbiType::Double
+        {
+            return Err("declared C function signature is not supported by this call adapter; expected (CDouble, CDouble) -> CDouble".into());
+        }
+        let mut symbol = declaration.symbol.as_bytes().to_vec();
+        symbol.push(0);
+        let function = self.library.get::<unsafe extern "C" fn(c_double, c_double) -> c_double>(&symbol)
+            .map_err(|error| error.to_string())?;
+        Ok(function(arg0, arg1))
+    }
+
     /// Invoke a declaration with the C int(int) scalar ABI.
     ///
     /// # Safety
