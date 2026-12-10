@@ -143,7 +143,17 @@ class MoshRuntime(context: Context) : AutoCloseable {
      */
     fun pollSensorEvent(timeout: Long, unit: TimeUnit): AndroidSensorStream.Reading? {
         val stream = checkNotNull(sensorStream) { "Sensor stream is not attached" }
-        return stream.poll(timeout, unit)
+        val reading = stream.poll(timeout, unit)
+        if (reading != null) {
+            // Serialize the native copy with eval()/close(); polling stays outside the monitor.
+            synchronized(this) {
+                check(handle != 0L) { "Mosh runtime is closed" }
+                check(nativeSubmitSensorEvent(handle, reading.sensorType, reading.timestampNanos, reading.accuracy, reading.values)) {
+                    "Native Mosh runtime rejected the sensor event"
+                }
+            }
+        }
+        return reading
     }
 
     fun sensorDroppedEventCount(): Long =
@@ -180,6 +190,7 @@ class MoshRuntime(context: Context) : AutoCloseable {
     private external fun nativeEval(handle: Long, source: String): String
     private external fun nativeVersion(): String
     private external fun nativeSubmitCameraFrame(handle: Long, width: Int, height: Int, rotationDegrees: Int, timestampNanos: Long, rowStride: Int, pixelStride: Int, luma: ByteArray): Boolean
+    private external fun nativeSubmitSensorEvent(handle: Long, sensorType: Int, timestampNanos: Long, accuracy: Int, values: FloatArray): Boolean
 
     companion object {
         init {
