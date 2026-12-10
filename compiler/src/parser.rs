@@ -875,6 +875,69 @@ fn join(a: Span, b: Span) -> Span {
     }
 }
 
+
+/// Parse a standalone external C declaration.
+///
+/// Syntax: `extern "C" function cos(value: CDouble) -> CDouble from "libm.so.6"`.
+/// This dedicated entry point intentionally keeps declarations out of executable
+/// statement ASTs until the interpreter has a real native-call execution path.
+pub fn parse_extern_c_declaration(tokens: &[Token]) -> Result<crate::c_abi::CFunctionDeclaration, ParseError> {
+    let fallback = tokens.first().map(|t| t.span).unwrap_or(Span {
+        start: 0, end: 0, line: 1, column: 1, end_line: 1, end_column: 1,
+    });
+    let mut index = 0usize;
+    let take = |index: &mut usize| -> Option<&Token> {
+        let token = tokens.get(*index)?;
+        *index += 1;
+        Some(token)
+    };
+    let error = |message: &str, span: Span| ParseError { message: message.into(), span };
+    let expect_kind = |index: &mut usize, kind: TokenKind, message: &str| -> Result<Token, ParseError> {
+        let token = tokens.get(*index).ok_or_else(|| error(message, fallback))?;
+        if token.kind != kind { return Err(error(message, token.span)); }
+        *index += 1;
+        Ok(token.clone())
+    };
+    let extern_token = expect_kind(&mut index, TokenKind::Identifier, "expected 'extern'")?;
+    if extern_token.lexeme != "extern" {
+        return Err(error("expected 'extern'", extern_token.span));
+    }
+    let abi_token = expect_kind(&mut index, TokenKind::String, "expected quoted ABI name")?;
+    let abi = decode_import_path(&abi_token.lexeme)
+        .ok_or_else(|| error("invalid ABI string", abi_token.span))?;
+    expect_kind(&mut index, TokenKind::Function, "expected 'function' after ABI")?;
+    let name = expect_kind(&mut index, TokenKind::Identifier, "expected external function name")?;
+    expect_kind(&mut index, TokenKind::LeftParen, "expected '(' after external function name")?;
+    let mut parameters = Vec::<(String, String)>::new();
+    if tokens.get(index).is_some_and(|t| t.kind != TokenKind::RightParen) {
+        loop {
+            let parameter = expect_kind(&mut index, TokenKind::Identifier, "expected parameter name")?;
+            expect_kind(&mut index, TokenKind::Colon, "expected ':' after parameter name")?;
+            let ty = expect_kind(&mut index, TokenKind::Identifier, "expected C ABI parameter type")?;
+            parameters.push((parameter.lexeme, ty.lexeme));
+            if tokens.get(index).is_some_and(|t| t.kind == TokenKind::Comma) {
+                index += 1;
+                if tokens.get(index).is_some_and(|t| t.kind == TokenKind::RightParen) { break; }
+            } else { break; }
+        }
+    }
+    expect_kind(&mut index, TokenKind::RightParen, "expected ')' after external parameters")?;
+    expect_kind(&mut index, TokenKind::Arrow, "expected '->' and a C ABI return type")?;
+    let result = expect_kind(&mut index, TokenKind::Identifier, "expected C ABI return type")?;
+    let from = expect_kind(&mut index, TokenKind::Identifier, "expected 'from' and library path")?;
+    if from.lexeme != "from" { return Err(error("expected 'from' and library path", from.span)); }
+    let library_token = expect_kind(&mut index, TokenKind::String, "expected quoted native library path")?;
+    let library = decode_import_path(&library_token.lexeme)
+        .ok_or_else(|| error("invalid native library path", library_token.span))?;
+    while tokens.get(index).is_some_and(|t| matches!(t.kind, TokenKind::Newline | TokenKind::Eof)) { index += 1; }
+    if let Some(extra) = tokens.get(index) {
+        return Err(error("unexpected token after external C declaration", extra.span));
+    }
+    let parameter_types: Vec<&str> = parameters.iter().map(|(_, ty)| ty.as_str()).collect();
+    crate::c_abi::CFunctionDeclaration::new(&abi, &library, &name.lexeme, &parameter_types, &result.lexeme)
+        .map_err(|e| error(&e.message, name.span))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse, Expr, Stmt};
