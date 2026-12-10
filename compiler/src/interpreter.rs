@@ -1962,19 +1962,28 @@ impl Interpreter {
             ("http", "get") | ("http", "post") => {
                 let is_post = name == "post";
                 let expected_min = if is_post { 2 } else { 1 };
-                let expected_max = if is_post { 3 } else { 2 };
+                let expected_max = if is_post { 4 } else { 3 };
                 if args.len() < expected_min || args.len() > expected_max {
-                    let signature = if is_post { "web.http.post() expects a URL, UTF-8 body, and optional timeout milliseconds" } else { "web.http.get() expects a URL and optional timeout milliseconds" };
+                    let signature = if is_post {
+                        "web.http.post() expects a URL, UTF-8 body, optional timeout milliseconds, and optional headers dictionary"
+                    } else {
+                        "web.http.get() expects a URL, optional timeout milliseconds, and optional headers dictionary"
+                    };
                     return Err(self.error(signature, span));
                 }
-                let Value::String(initial_url) = &args[0] else { return Err(self.error("HTTP URL must be a string", span)); };
+                let Value::String(initial_url) = &args[0] else {
+                    return Err(self.error("HTTP URL must be a string", span));
+                };
                 let mut method = if is_post { "POST" } else { "GET" };
                 let mut body = if is_post {
-                    let Value::String(body) = &args[1] else { return Err(self.error("web.http.post() body must be a string", span)); };
+                    let Value::String(body) = &args[1] else {
+                        return Err(self.error("web.http.post() body must be a string", span));
+                    };
                     body.clone()
                 } else { String::new() };
-                let timeout_arg = if is_post { args.get(2) } else { args.get(1) };
-                let timeout_ms = match timeout_arg {
+                let timeout_index = if is_post { 2 } else { 1 };
+                let headers_index = timeout_index + 1;
+                let timeout_ms = match args.get(timeout_index) {
                     None => 10_000,
                     Some(Value::Integer(value)) => *value,
                     Some(_) => return Err(self.error("HTTP timeout must be an integer", span)),
@@ -1982,17 +1991,58 @@ impl Interpreter {
                 if !(1..=60_000).contains(&timeout_ms) {
                     return Err(self.error("HTTP timeout must be between 1 and 60000 milliseconds", span));
                 }
+                let mut custom_headers: HashMap<String, (String, String)> = HashMap::new();
+                if let Some(value) = args.get(headers_index) {
+                    let Value::Dict(entries) = value else {
+                        return Err(self.error("HTTP headers must be a dictionary of string names to string values", span));
+                    };
+                    for (raw_name, raw_value) in entries.borrow().iter() {
+                        let Value::String(header_value) = raw_value else {
+                            return Err(self.error("HTTP header values must be strings", span));
+                        };
+                        if raw_name.is_empty() || !raw_name.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~".contains(&byte) || byte == 0x60
+                        }) {
+                            return Err(self.error("HTTP header name is invalid", span));
+                        }
+                        if header_value.bytes().any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f) {
+                            return Err(self.error("HTTP header value contains a forbidden control character", span));
+                        }
+                        let normalized = raw_name.to_ascii_lowercase();
+                        if matches!(normalized.as_str(), "host" | "content-length" | "transfer-encoding" | "connection" | "user-agent" | "accept") {
+                            return Err(self.error(&format!("HTTP header '{raw_name}' is managed by the Mosh runtime"), span));
+                        }
+                        custom_headers.insert(normalized, (raw_name.clone(), header_value.clone()));
+                    }
+                }
                 let timeout = Duration::from_millis(timeout_ms as u64);
                 let mut url = initial_url.clone();
+                let (initial_host, initial_port, _, _, initial_tls) = parse_http_url(&url)
+                    .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
                 for redirect_count in 0..=5 {
                     let (host, port, host_header, target, use_tls) = parse_http_url(&url)
                         .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                    let same_origin = host.eq_ignore_ascii_case(&initial_host) && port == initial_port && use_tls == initial_tls;
                     let mut request = format!(
                         "{method} {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n"
                     );
                     if method == "POST" {
-                        request.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+                        if !custom_headers.contains_key("content-type") {
+                            request.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+                        }
                         request.push_str(&format!("Content-Length: {}\r\n", body.as_bytes().len()));
+                    }
+                    let mut header_names: Vec<_> = custom_headers.keys().collect();
+                    header_names.sort();
+                    for key in header_names {
+                        if !same_origin && matches!(key.as_str(), "authorization" | "cookie" | "proxy-authorization") {
+                            continue;
+                        }
+                        let (display_name, value) = &custom_headers[key];
+                        request.push_str(display_name);
+                        request.push_str(": ");
+                        request.push_str(value);
+                        request.push_str("\r\n");
                     }
                     request.push_str("\r\n");
                     request.push_str(&body);
@@ -2005,7 +2055,9 @@ impl Interpreter {
                             Value::String(request),
                             Value::Integer(timeout_ms),
                         ], span)?;
-                        let Value::String(response) = response else { return Err(self.error("HTTP transport returned a non-text response", span)); };
+                        let Value::String(response) = response else {
+                            return Err(self.error("HTTP transport returned a non-text response", span));
+                        };
                         response
                     };
                     let parsed = parse_http_response(&response)
