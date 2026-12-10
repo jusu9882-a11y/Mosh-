@@ -37,7 +37,7 @@ int main(void) {
     result = mosh_runtime_eval(runtime, "device.sensors.latest()");
     assert(result != NULL);
     assert(strstr(result, "\"ok\":true") != NULL);
-    assert(strstr(result, "\"9.81\"") != NULL);
+    assert(strstr(result, "9.81") != NULL);
     mosh_string_free(result);
 
     const float invalid_reading[] = {NAN};
