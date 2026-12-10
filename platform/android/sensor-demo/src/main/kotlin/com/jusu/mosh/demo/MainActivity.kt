@@ -1,5 +1,6 @@
 package com.jusu.mosh.demo
 
+import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.os.Bundle
 import android.widget.LinearLayout
@@ -39,7 +40,7 @@ class MainActivity : ComponentActivity() {
         try {
             runtime.attachSensorStream(
                 lifecycleOwner = this,
-                sensorType = SensorManager.TYPE_ACCELEROMETER,
+                sensorType = Sensor.TYPE_ACCELEROMETER,
                 samplingPeriodUs = SensorManager.SENSOR_DELAY_UI,
                 queueCapacity = 32
             )
