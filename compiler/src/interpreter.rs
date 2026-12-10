@@ -2779,7 +2779,7 @@ mod tests {
             assert!(request.contains("Accept-Language: en\r\n"));
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
         });
-        let source = format!("web.http.get(\"http://{address}/headers\", 2000, {{\"X-Test\": \"mosh\", \"Accept-Language\": \"en\"}})\n");
+        let source = format!("web.http.get(\"http://{address}/headers\", {{\"X-Test\": \"mosh\", \"Accept-Language\": \"en\"}})\n");
         let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
         assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
         server.join().unwrap();
