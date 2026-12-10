@@ -62,6 +62,12 @@ The default C ABI runtime uses the Linux/Android procfs/sysfs backend where avai
 
 The C ABI currently uses the default backend; a C callback table for custom native device backends is not yet part of the ABI. The Android JNI entry point accepts an AndroidDeviceHost object for battery and SensorManager callbacks and forwards validated, copied CameraX luminance frames into Rust-owned memory. Sensor inventory metadata is available through `device.sensors.list()`. Wi-Fi active-transport status and NFC hardware/enabled status are also exposed; live sensor event streams, Wi-Fi scanning/connection, Bluetooth operations, NFC tag operations, GPS, and microphone still need dedicated adapters. Native evaluation runs semantic name resolution and static type checking before executing source, matching the CLI file runner. iOS protected-resource APIs and Windows WinRT/Win32 APIs still require dedicated platform adapters and physical-device verification.
 
+## C function signature groundwork
+
+The Rust library now exposes a validated scalar C ABI signature model in `moshc::c_abi`. It recognizes `CVoid` (return type only), `CBool`, `CChar`, `CUChar`, `CShort`, `CUShort`, `CInt`, `CUInt`, `CLongLong`, `CULongLong`, `CSize`, `CFloat`, `CDouble`, and opaque `CPtr`. Unknown types and `CVoid` parameters are rejected. Any signature containing `CPtr` is marked as requiring an unsafe boundary.
+
+This is signature validation groundwork, not yet source-level `extern "C"` declarations or dynamic calls into native libraries. Struct-by-value layouts, C strings, variadic calls, callbacks, and pointer ownership contracts remain unsupported until their ABI and lifetime rules are implemented and tested.
+
 ## Security
 
 The interpreter is not a sandbox. Filesystem operations and imported modules run with the host process's operating-system privileges. Do not execute untrusted Mosh source in a privileged host process.
