@@ -8,15 +8,15 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Arc;
 
-use jni::objects::{JByteArray, JObject, JString};
+use jni::objects::{JByteArray, JFloatArray, JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 
 use crate::android_backend::AndroidBackend;
-use crate::device_stream::MAX_FRAME_BYTES;
+use crate::device_stream::{MAX_FRAME_BYTES, MAX_SENSOR_VALUES};
 use crate::ffi::{
     mosh_runtime_eval, mosh_runtime_free, mosh_runtime_version,
-    mosh_runtime_submit_camera_frame, mosh_string_free, MoshRuntime,
+    mosh_runtime_submit_camera_frame, mosh_runtime_submit_sensor_event, mosh_string_free, MoshRuntime,
 };
 
 fn java_string(env: &mut JNIEnv, value: impl Into<String>) -> jstring {
@@ -138,6 +138,30 @@ pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeSubmitCameraFrame(
         }
     }))
     .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_jusu_mosh_MoshRuntime_nativeSubmitSensorEvent(
+    mut env: JNIEnv, _this: JObject, handle: jlong, sensor_type: jint,
+    timestamp_ns: jlong, accuracy: jint, values: JFloatArray,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 || sensor_type <= 0 || timestamp_ns < 0 || accuracy < 0 { return 0; }
+        let array_len = match env.get_array_length(&values) {
+            Ok(length) if length > 0 && length as usize <= MAX_SENSOR_VALUES => length,
+            _ => return 0,
+        };
+        let copied = match env.convert_float_array(&values) {
+            Ok(values) if values.len() == array_len as usize => values,
+            _ => return 0,
+        };
+        let runtime = handle as usize as *mut MoshRuntime;
+        // SAFETY: Kotlin serializes this update against evaluation and close.
+        unsafe {
+            mosh_runtime_submit_sensor_event(runtime, sensor_type, timestamp_ns as u64,
+                accuracy, copied.as_ptr(), copied.len()) as jboolean
+        }
+    })).unwrap_or(0)
 }
 
 #[no_mangle]
