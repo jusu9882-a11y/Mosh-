@@ -100,7 +100,7 @@ let program = moshc::parser::parse(&tokens)?;
 let result = runtime.execute(&program)?;
 ```
 
-The registration and invocation are unsafe host operations: only register libraries and symbols that the host trusts and whose real binary ABI matches the declaration. Mosh source does not load arbitrary libraries itself. Registered native functions are interpreter-instance bindings and are not automatically inherited by imported module interpreters. Current executable source-call signatures remain one-argument `CInt -> CInt` and `CDouble -> CDouble`; pointer and reference arguments are rejected.
+The registration and invocation are unsafe host operations: only register libraries and symbols that the host trusts and whose real binary ABI matches the declaration. Mosh source does not load arbitrary libraries itself. Registered native functions are interpreter-instance bindings and are not automatically inherited by imported module interpreters. Before execution, hosts can also pass the same `(binding_name, declaration)` pairs to `moshc::typecheck::check_with_c_functions(&program, &bindings)` so native calls participate in static argument and return-type checking. The checker currently accepts only `CInt -> CInt`, `CDouble -> CDouble`, and `(CDouble, CDouble) -> CDouble`; unsupported pointer or aggregate signatures are rejected rather than treated as dynamically typed. Current executable source-call signatures remain one-argument `CInt -> CInt` and `CDouble -> CDouble`; pointer and reference arguments are rejected.
 
 ## Device backends
 
