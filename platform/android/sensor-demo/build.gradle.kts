@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.jusu.mosh.demo"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.jusu.mosh.sensor-demo"
