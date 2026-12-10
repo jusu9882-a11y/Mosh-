@@ -393,6 +393,52 @@ impl Interpreter {
         *self.sensor_event.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = event;
     }
 
+    /// Invoke a previously validated C declaration from the embedding host.
+    ///
+    /// This host API currently supports one-argument CInt -> CInt and
+    /// CDouble -> CDouble functions. It deliberately does not expose raw
+    /// pointers, aggregates, variadics, or callbacks to interpreted code.
+    ///
+    /// # Safety
+    /// The declared library and symbol must implement the exact C ABI signature.
+    pub unsafe fn invoke_c_function(
+        &self,
+        declaration: &crate::c_abi::CFunctionDeclaration,
+        arguments: &[Value],
+    ) -> Result<Value, String> {
+        use crate::c_abi::CAbiType;
+        if arguments.len() != 1 {
+            return Err("currently supported C calls require exactly one argument".into());
+        }
+        let library = unsafe { crate::c_library::CLibrary::open(&declaration.library)? };
+        match (declaration.signature.parameters.as_slice(), declaration.signature.result, &arguments[0]) {
+            ([CAbiType::Int], CAbiType::Int, Value::Integer(value)) => {
+                let value = i32::try_from(*value).map_err(|_| "CInt argument is outside the 32-bit signed range".to_string())?;
+                let result = unsafe { library.call_declared_i32_1(declaration, value)? };
+                Ok(Value::Integer(result as i64))
+            }
+            ([CAbiType::Double], CAbiType::Double, Value::Float(value)) => {
+                if !value.is_finite() {
+                    return Err("non-finite floating-point arguments are not accepted by the C bridge".into());
+                }
+                let result = unsafe { library.call_declared_f64_1(declaration, *value)? };
+                if !result.is_finite() {
+                    return Err("C function returned a non-finite floating-point value".into());
+                }
+                Ok(Value::Float(result))
+            }
+            ([CAbiType::Double], CAbiType::Double, Value::Integer(value)) => {
+                let argument = *value as f64;
+                let result = unsafe { library.call_declared_f64_1(declaration, argument)? };
+                if !result.is_finite() {
+                    return Err("C function returned a non-finite floating-point value".into());
+                }
+                Ok(Value::Float(result))
+            }
+            _ => Err("C declaration signature or argument value is incompatible with the supported interpreter bridge".into()),
+        }
+    }
+
     pub fn set_source_path(&mut self, path: impl AsRef<Path>) {
         self.source_path = Some(path.as_ref().to_path_buf());
     }
