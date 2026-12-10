@@ -84,7 +84,7 @@ mod tests {
         // Linux libm exports abs with the standard C int(int) signature.
         let library = unsafe { CLibrary::open("libm.so.6") }
             .expect("load the system math library");
-        let result = unsafe { library.call_i32_1(b"abs\\0", -37) }
+        let result = unsafe { library.call_i32_1(b"abs\0", -37) }
             .expect("resolve and call abs");
         assert_eq!(result, 37);
     }
@@ -93,7 +93,7 @@ mod tests {
     fn missing_symbol_returns_error_instead_of_panicking() {
         let library = unsafe { CLibrary::open("libm.so.6") }
             .expect("load the system math library");
-        let error = unsafe { library.call_i32_1(b"mosh_symbol_that_does_not_exist\\0", 1) }
+        let error = unsafe { library.call_i32_1(b"mosh_symbol_that_does_not_exist\0", 1) }
             .expect_err("missing symbols must be reported");
         assert!(!error.is_empty());
     }
