@@ -7,7 +7,7 @@ Mosh currently provides two host integration surfaces:
 1. A Rust library (moshc) that exposes Interpreter and DeviceBackend.
 2. A C ABI shared library (libmoshc.so on Linux/Android, with platform-specific library naming on other targets) with a public header at compiler/include/mosh.h.
 
-The C ABI provides interpreter creation, source evaluation, version retrieval, camera-frame submission, and owned-string cleanup. Android includes a JNI/Kotlin host wrapper that injects the Android framework device backend and forwards copied CameraX luminance frames.
+The C ABI provides interpreter creation, source evaluation, version retrieval, copied camera-frame and sensor-event submission, and owned-string cleanup. The public header declares every exported host-facing operation in this surface. Android includes a JNI/Kotlin host wrapper that injects the Android framework device backend and forwards copied CameraX luminance frames.
 
 ## Build
 
@@ -43,7 +43,7 @@ int main(void) {
 }
 ~~~
 
-Every string returned by mosh_runtime_eval or mosh_runtime_version is owned by the Mosh library and must be released exactly once with mosh_string_free. Do not call free() from the host allocator.
+Every string returned by mosh_runtime_eval or mosh_runtime_version is owned by the Mosh library and must be released exactly once with mosh_string_free. Do not call free() from the host allocator. Camera bytes and sensor float arrays are copied into Mosh-owned memory before their submission functions return; the caller may reuse its input buffer afterward.
 
 Evaluation returns a JSON object with either ok: true and a string-valued value, or ok: false and an error message. The value is the final expression result. Mosh print() writes to the process standard output; this ABI version does not capture or redirect it.
 
@@ -53,7 +53,7 @@ Evaluation returns a JSON object with either ok: true and a string-valued value,
 - Do not free a handle while an evaluation is running.
 - Do not reuse a handle after mosh_runtime_free.
 - Pass valid NUL-terminated UTF-8 source strings.
-- Never pass arbitrary or stale pointers to the ABI.
+- Never pass arbitrary or stale pointers to the ABI. Sensor submission requires a positive sensor type, 1–16 finite float values, and a live runtime. A rejected sensor reading does not replace the last accepted reading.
 - Panics are caught at the ABI boundary and converted to an error JSON result where possible.
 
 ## Device backends
