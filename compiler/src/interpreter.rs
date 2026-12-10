@@ -4137,6 +4137,14 @@ len(mounts) + len(alias_mounts)
         let source = "native_cos(0.0)\n";
         let program = parse(&tokenize(source).unwrap()).unwrap();
         assert_eq!(vm.execute(&program).unwrap(), Value::Float(1.0));
+
+        let power = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libm.so.6", "pow", &["CDouble", "CDouble"], "CDouble",
+        ).unwrap();
+        unsafe { vm.register_c_function("native_pow", power) }.unwrap();
+        let source = "native_pow(2.0, 5.0)\\n";
+        let program = parse(&tokenize(source).unwrap()).unwrap();
+        assert_eq!(vm.execute(&program).unwrap(), Value::Float(32.0));
     }
 
     #[test]
