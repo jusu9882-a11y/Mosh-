@@ -436,35 +436,38 @@ impl Interpreter {
         arguments: &[Value],
     ) -> Result<Value, String> {
         use crate::c_abi::CAbiType;
-        if arguments.len() != 1 {
-            return Err("currently supported C calls require exactly one argument".into());
-        }
         let library = unsafe { crate::c_library::CLibrary::open(&declaration.library)? };
-        match (declaration.signature.parameters.as_slice(), declaration.signature.result, &arguments[0]) {
-            ([CAbiType::Int], CAbiType::Int, Value::Integer(value)) => {
+        match (declaration.signature.parameters.as_slice(), declaration.signature.result, arguments) {
+            ([CAbiType::Int], CAbiType::Int, [Value::Integer(value)]) => {
                 let value = i32::try_from(*value).map_err(|_| "CInt argument is outside the 32-bit signed range".to_string())?;
                 let result = unsafe { library.call_declared_i32_1(declaration, value)? };
                 Ok(Value::Integer(result as i64))
             }
-            ([CAbiType::Double], CAbiType::Double, Value::Float(value)) => {
-                if !value.is_finite() {
-                    return Err("non-finite floating-point arguments are not accepted by the C bridge".into());
-                }
+            ([CAbiType::Double], CAbiType::Double, [Value::Float(value)]) => {
+                if !value.is_finite() { return Err("non-finite floating-point arguments are not accepted by the C bridge".into()); }
                 let result = unsafe { library.call_declared_f64_1(declaration, *value)? };
-                if !result.is_finite() {
-                    return Err("C function returned a non-finite floating-point value".into());
-                }
+                if !result.is_finite() { return Err("C function returned a non-finite floating-point value".into()); }
                 Ok(Value::Float(result))
             }
-            ([CAbiType::Double], CAbiType::Double, Value::Integer(value)) => {
-                let argument = *value as f64;
-                let result = unsafe { library.call_declared_f64_1(declaration, argument)? };
-                if !result.is_finite() {
-                    return Err("C function returned a non-finite floating-point value".into());
-                }
+            ([CAbiType::Double], CAbiType::Double, [Value::Integer(value)]) => {
+                let result = unsafe { library.call_declared_f64_1(declaration, *value as f64)? };
+                if !result.is_finite() { return Err("C function returned a non-finite floating-point value".into()); }
                 Ok(Value::Float(result))
             }
-            _ => Err("C declaration signature or argument value is incompatible with the supported interpreter bridge".into()),
+            ([CAbiType::Double, CAbiType::Double], CAbiType::Double, [a, b]) => {
+                let number = |value: &Value| match value {
+                    Value::Float(v) if v.is_finite() => Ok(*v),
+                    Value::Integer(v) => Ok(*v as f64),
+                    Value::Float(_) => Err("non-finite floating-point arguments are not accepted by the C bridge".to_string()),
+                    _ => Err("two-argument CDouble calls require numeric Mosh arguments".to_string()),
+                };
+                let a = number(a)?;
+                let b = number(b)?;
+                let result = unsafe { library.call_declared_f64_2(declaration, a, b)? };
+                if !result.is_finite() { return Err("C function returned a non-finite floating-point value".into()); }
+                Ok(Value::Float(result))
+            }
+            _ => Err("C declaration signature or argument values are incompatible with the supported interpreter bridge".into()),
         }
     }
 
