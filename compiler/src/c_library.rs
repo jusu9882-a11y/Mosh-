@@ -73,6 +73,26 @@ impl CLibrary {
         function();
         Ok(())
     }
+    /// Invoke a declaration with the C int(int) scalar ABI.
+    ///
+    /// # Safety
+    /// The loaded library and exported symbol must match the validated declaration.
+    pub unsafe fn call_declared_i32_1(
+        &self,
+        declaration: &crate::c_abi::CFunctionDeclaration,
+        argument: i32,
+    ) -> Result<i32, String> {
+        use crate::c_abi::CAbiType;
+        if declaration.signature.parameters.as_slice() != [CAbiType::Int]
+            || declaration.signature.result != CAbiType::Int
+        {
+            return Err("declared C function signature is not supported by this call adapter; expected CInt -> CInt".into());
+        }
+        let mut symbol = declaration.symbol.as_bytes().to_vec();
+        symbol.push(0);
+        self.call_i32_1(&symbol, argument)
+    }
+
     /// Invoke a declaration using the currently supported C double(double) ABI.
     ///
     /// # Safety
@@ -126,6 +146,18 @@ mod tests {
         let wrong = CFunctionDeclaration::new("C", "libm.so.6", "cos", &["CInt"], "CInt")
             .expect("metadata is structurally valid");
         assert!(unsafe { library.call_declared_f64_1(&wrong, 1.0) }.unwrap_err().contains("expected CDouble"));
+    }
+
+    #[test]
+    fn declared_integer_calls_reject_incompatible_signatures() {
+        use crate::c_abi::CFunctionDeclaration;
+        let library = unsafe { CLibrary::open("libc.so.6") }.expect("load libc");
+        let declaration = CFunctionDeclaration::new("C", "libc.so.6", "abs", &["CInt"], "CInt")
+            .expect("valid declaration");
+        assert_eq!(unsafe { library.call_declared_i32_1(&declaration, -17) }.unwrap(), 17);
+        let incompatible = CFunctionDeclaration::new("C", "libc.so.6", "abs", &["CDouble"], "CDouble")
+            .expect("valid declaration metadata");
+        assert!(unsafe { library.call_declared_i32_1(&incompatible, 1) }.unwrap_err().contains("expected CInt"));
     }
 
     #[test]
