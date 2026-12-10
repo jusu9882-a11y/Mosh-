@@ -236,6 +236,43 @@ mod tests {
     use std::ffi::CString;
 
     #[test]
+    fn native_sensor_event_submission_reaches_mosh_device_namespace() {
+        let runtime = mosh_runtime_new();
+        let values = [0.25f32, -1.5, 9.81];
+        // SAFETY: runtime and values remain valid for this call.
+        assert!(unsafe { mosh_runtime_submit_sensor_event(runtime, 1, 1234, 3, values.as_ptr(), values.len()) });
+        let event = latest_sensor_event(unsafe { &*runtime }).unwrap();
+        assert_eq!(event.sensor_type, 1);
+        assert_eq!(event.timestamp_ns, 1234);
+        assert_eq!(event.accuracy, 3);
+        assert_eq!(event.values, values);
+        let source = CString::new("device.sensors.latest()").unwrap();
+        // SAFETY: runtime and source are valid for this call.
+        let output = unsafe { mosh_runtime_eval(runtime, source.as_ptr()) };
+        // SAFETY: output is an owned C string returned by the ABI.
+        let json = unsafe { CStr::from_ptr(output) }.to_str().unwrap().to_owned();
+        assert!(json.contains("type"), "{json}");
+        assert!(json.contains("accuracy"), "{json}");
+        assert!(json.contains("9.81"), "{json}");
+        // SAFETY: release both allocations exactly once.
+        unsafe { mosh_string_free(output); mosh_runtime_free(runtime); }
+    }
+
+    #[test]
+    fn invalid_sensor_events_do_not_replace_the_last_valid_reading() {
+        let runtime = mosh_runtime_new();
+        let valid = [1.0f32, 2.0, 3.0];
+        let invalid = [f32::NAN];
+        // SAFETY: runtime and arrays remain valid during these calls.
+        assert!(unsafe { mosh_runtime_submit_sensor_event(runtime, 1, 10, 3, valid.as_ptr(), valid.len()) });
+        assert!(!unsafe { mosh_runtime_submit_sensor_event(runtime, 1, 11, 3, invalid.as_ptr(), invalid.len()) });
+        assert!(!unsafe { mosh_runtime_submit_sensor_event(runtime, 0, 12, 3, valid.as_ptr(), valid.len()) });
+        assert_eq!(latest_sensor_event(unsafe { &*runtime }).unwrap().timestamp_ns, 10);
+        // SAFETY: runtime is freed exactly once.
+        unsafe { mosh_runtime_free(runtime) };
+    }
+
+    #[test]
     fn native_camera_frame_submission_validates_and_replaces_owned_snapshot() {
         let runtime = mosh_runtime_new();
         let first = [10u8, 20, 30, 40];
