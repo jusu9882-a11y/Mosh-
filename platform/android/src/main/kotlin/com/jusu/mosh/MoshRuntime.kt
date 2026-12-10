@@ -1,6 +1,7 @@
 package com.jusu.mosh
 
 import android.content.Context
+import android.hardware.SensorManager
 import androidx.activity.ComponentActivity
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
@@ -8,17 +9,21 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Kotlin owner for one native Mosh interpreter instance and its optional
- * Activity-scoped camera resource.
+ * Activity-scoped camera and live sensor resources.
  *
- * Calls into the Rust interpreter are serialized. Camera frame polling is a
- * separate blocking host operation and must run on a worker thread.
+ * Calls into the Rust interpreter are serialized. Camera and sensor polling
+ * are blocking host operations and must run on worker threads.
  */
 class MoshRuntime(context: Context) : AutoCloseable {
-    private val deviceHost = AndroidDeviceHost(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val deviceHost = AndroidDeviceHost(appContext)
     private var handle: Long = nativeCreate(deviceHost)
 
     @Volatile
     private var cameraSession: MoshCameraSession? = null
+
+    @Volatile
+    private var sensorStream: AndroidSensorStream? = null
 
     init {
         check(handle != 0L) { "Unable to create the native Mosh runtime" }
@@ -99,9 +104,71 @@ class MoshRuntime(context: Context) : AutoCloseable {
         cameraSession = null
     }
 
+    /**
+     * Attach one real Android hardware sensor to this runtime.
+     * Sensor events are copied into a bounded queue. The LifecycleOwner controls
+     * automatic registration and unregistration; no sensor permission is added
+     * for ordinary motion/environment sensors.
+     */
+    @Synchronized
+    fun attachSensorStream(
+        lifecycleOwner: LifecycleOwner,
+        sensorType: Int,
+        samplingPeriodUs: Int = SensorManager.SENSOR_DELAY_NORMAL,
+        queueCapacity: Int = AndroidSensorStream.DEFAULT_QUEUE_CAPACITY,
+        onError: (Throwable) -> Unit = {}
+    ) {
+        check(handle != 0L) { "Mosh runtime is closed" }
+        sensorStream?.close()
+        sensorStream = AndroidSensorStream(
+            context = appContext,
+            lifecycleOwner = lifecycleOwner,
+            sensorType = sensorType,
+            samplingPeriodUs = samplingPeriodUs,
+            queueCapacity = queueCapacity,
+            onError = onError
+        )
+    }
+
+    /** Begin sensor delivery; it starts immediately only while the owner is STARTED. */
+    @Synchronized
+    fun startSensorStream() {
+        check(handle != 0L) { "Mosh runtime is closed" }
+        checkNotNull(sensorStream) { "Call attachSensorStream() before startSensorStream()" }.start()
+    }
+
+    /**
+     * Read the next copied sensor event, or null on timeout.
+     * Must be called from a worker thread, never the Android main thread.
+     */
+    fun pollSensorEvent(timeout: Long, unit: TimeUnit): AndroidSensorStream.Reading? {
+        val stream = checkNotNull(sensorStream) { "Sensor stream is not attached" }
+        return stream.poll(timeout, unit)
+    }
+
+    fun sensorDroppedEventCount(): Long =
+        sensorStream?.droppedEventCount() ?: 0L
+
+    fun sensorQueuedEventCount(): Int =
+        sensorStream?.queuedEventCount() ?: 0
+
+    /** Stop sensor delivery while retaining the stream for a later start. */
+    @Synchronized
+    fun stopSensorStream() {
+        sensorStream?.stop()
+    }
+
+    /** Release the sensor listener, callback thread, and queued readings. */
+    @Synchronized
+    fun detachSensorStream() {
+        sensorStream?.close()
+        sensorStream = null
+    }
+
     @Synchronized
     override fun close() {
         detachCamera()
+        detachSensorStream()
         if (handle != 0L) {
             nativeFree(handle)
             handle = 0L
