@@ -81,12 +81,12 @@ mod tests {
 
     #[test]
     fn loads_real_system_library_and_calls_exported_c_function() {
-        // Linux libm exports abs with the standard C int(int) signature.
+        // Linux libm exports cos with the standard C double(double) signature.
         let library = unsafe { CLibrary::open("libm.so.6") }
             .expect("load the system math library");
-        let result = unsafe { library.call_i32_1(b"abs\0", -37) }
+        let result = unsafe { library.call_f64_1(b"cos\0", 0.0) }
             .expect("resolve and call abs");
-        assert_eq!(result, 37);
+        assert!((result - 1.0).abs() < 1e-12);
     }
 
     #[test]
