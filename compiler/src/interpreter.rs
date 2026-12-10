@@ -1985,7 +1985,12 @@ impl Interpreter {
                 let (timeout_ms, headers_index) = match args.get(timeout_index) {
                     None => (10_000, timeout_index + 1),
                     Some(Value::Integer(value)) => (*value, timeout_index + 1),
-                    Some(Value::Dict(_)) => (10_000, timeout_index),
+                    Some(Value::Dict(_)) => {
+                        if args.len() != timeout_index + 1 {
+                            return Err(self.error("unexpected argument after HTTP headers dictionary", span));
+                        }
+                        (10_000, timeout_index)
+                    }
                     Some(_) => return Err(self.error("HTTP timeout must be an integer or headers must be a dictionary", span)),
                 };
                 if !(1..=60_000).contains(&timeout_ms) {
@@ -2789,6 +2794,14 @@ mod tests {
     fn http_custom_headers_reject_runtime_managed_fields() {
         let error = run("web.http.get(\"http://127.0.0.1/\", 1000, {\"Content-Length\": \"0\"})\n").unwrap_err();
         assert!(error.message.contains("managed by the Mosh runtime"));
+    }
+
+    #[test]
+    fn http_custom_headers_reject_ignored_trailing_arguments() {
+        let get_error = run("web.http.get(\"http://127.0.0.1/\", {\"X-Test\": \"mosh\"}, 123)\n").unwrap_err();
+        assert!(get_error.message.contains("unexpected argument after HTTP headers dictionary"));
+        let post_error = run("web.http.post(\"http://127.0.0.1/\", \"body\", {\"X-Test\": \"mosh\"}, 123)\n").unwrap_err();
+        assert!(post_error.message.contains("unexpected argument after HTTP headers dictionary"));
     }
 
     #[test]
