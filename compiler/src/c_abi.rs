@@ -28,6 +28,68 @@ impl CAbiType {
     pub const fn requires_unsafe(self) -> bool { matches!(self, Self::Pointer) }
 }
 
+/// A checked, target-native scalar ready to be passed across a C ABI boundary.
+/// Values are normalized to the exact width of the declared C type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CAbiScalar {
+    Signed(i64),
+    Unsigned(u64),
+    Float(f64),
+    Bool(bool),
+    Pointer(usize),
+    Void,
+}
+
+impl CAbiType {
+    /// Validate and normalize a scalar argument or return value for this ABI type.
+    /// Pointer values are represented as addresses and must only be used by an
+    /// unsafe FFI call site; this method does not establish pointer validity.
+    pub fn marshal_scalar(self, value: CAbiScalar) -> Result<CAbiScalar, CAbiSignatureError> {
+        use CAbiScalar as V;
+        let mismatch = || CAbiSignatureError {
+            message: format!("value {value:?} is incompatible with C ABI type {self:?}"),
+        };
+        match (self, value) {
+            (Self::Void, V::Void) => Ok(V::Void),
+            (Self::Bool, V::Bool(v)) => Ok(V::Bool(v)),
+            (Self::Char, V::Signed(v)) => {
+                let v = std::ffi::c_char::try_from(v).map_err(|_| mismatch())?;
+                Ok(V::Signed(v as i64))
+            }
+            (Self::UChar, V::Unsigned(v)) => {
+                let v = u8::try_from(v).map_err(|_| mismatch())?;
+                Ok(V::Unsigned(v as u64))
+            }
+            (Self::Short, V::Signed(v)) => {
+                let v = i16::try_from(v).map_err(|_| mismatch())?;
+                Ok(V::Signed(v as i64))
+            }
+            (Self::UShort, V::Unsigned(v)) => {
+                let v = u16::try_from(v).map_err(|_| mismatch())?;
+                Ok(V::Unsigned(v as u64))
+            }
+            (Self::Int, V::Signed(v)) => {
+                let v = i32::try_from(v).map_err(|_| mismatch())?;
+                Ok(V::Signed(v as i64))
+            }
+            (Self::UInt, V::Unsigned(v)) => {
+                let v = u32::try_from(v).map_err(|_| mismatch())?;
+                Ok(V::Unsigned(v as u64))
+            }
+            (Self::LongLong, V::Signed(v)) => Ok(V::Signed(v)),
+            (Self::ULongLong, V::Unsigned(v)) => Ok(V::Unsigned(v)),
+            (Self::Size, V::Unsigned(v)) => {
+                let v = usize::try_from(v).map_err(|_| mismatch())?;
+                Ok(V::Unsigned(v as u64))
+            }
+            (Self::Float, V::Float(v)) => Ok(V::Float((v as f32) as f64)),
+            (Self::Double, V::Float(v)) => Ok(V::Float(v)),
+            (Self::Pointer, V::Pointer(v)) => Ok(V::Pointer(v)),
+            _ => Err(mismatch()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CAbiSignatureError { pub message: String }
 
