@@ -90,10 +90,9 @@ impl CLibrary {
         {
             return Err("declared C function signature is not supported by this call adapter; expected CDouble -> CDouble".into());
         }
-        self.call_f64_1(
-            format!("{}\\0", declaration.symbol).as_bytes(),
-            argument,
-        )
+        let mut symbol = declaration.symbol.as_bytes().to_vec();
+        symbol.push(0);
+        self.call_f64_1(&symbol, argument)
     }
 
 }
