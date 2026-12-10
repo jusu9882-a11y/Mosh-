@@ -1,6 +1,7 @@
 #include "mosh.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,6 +29,25 @@ int main(void) {
     assert(!mosh_runtime_submit_camera_frame(
         runtime, 1, 1, 0, 0, 1, 1, NULL, 1
     ));
+
+    const float reading[] = {0.25f, -1.5f, 9.81f};
+    assert(mosh_runtime_submit_sensor_event(
+        runtime, 1, 1234, 3, reading, sizeof(reading) / sizeof(reading[0])
+    ));
+    result = mosh_runtime_eval(runtime, "device.sensors.latest()");
+    assert(result != NULL);
+    assert(strstr(result, "\"ok\":true") != NULL);
+    assert(strstr(result, "\"9.81\"") != NULL);
+    mosh_string_free(result);
+
+    const float invalid_reading[] = {NAN};
+    assert(!mosh_runtime_submit_sensor_event(
+        runtime, 1, 1235, 3, invalid_reading,
+        sizeof(invalid_reading) / sizeof(invalid_reading[0])
+    ));
+    assert(!mosh_runtime_submit_sensor_event(runtime, 0, 1236, 3, reading, 3));
+    assert(!mosh_runtime_submit_sensor_event(runtime, 1, 1237, 3, reading, 0));
+    assert(!mosh_runtime_submit_sensor_event(runtime, 1, 1238, 3, NULL, 3));
 
     mosh_runtime_free(runtime);
     mosh_runtime_free(NULL);
