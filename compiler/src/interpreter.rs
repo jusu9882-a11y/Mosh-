@@ -264,6 +264,7 @@ enum Flow {
 pub struct Interpreter {
     scopes: Vec<HashMap<String, Binding>>,
     functions: HashMap<String, Function>,
+    c_functions: HashMap<String, crate::c_abi::CFunctionDeclaration>,
     return_reference_scopes: Vec<bool>,
     return_mutable_reference_scopes: Vec<bool>,
     output: bool,
@@ -343,6 +344,7 @@ impl Interpreter {
         Self {
             scopes: vec![HashMap::new()],
             functions: HashMap::new(),
+            c_functions: HashMap::new(),
             return_reference_scopes: Vec::new(),
             return_mutable_reference_scopes: Vec::new(),
             output: false,
@@ -382,7 +384,34 @@ impl Interpreter {
     }
 
     fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>, sensor_event: Arc<Mutex<Option<SensorReading>>>, fs_root: PathBuf) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame, sensor_event, fs_root }
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), c_functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame, sensor_event, fs_root }
+    }
+
+    /// Register a native function for calls from ordinary Mosh expressions.
+    ///
+    /// # Safety
+    /// The trusted library and symbol must implement the exact declared C ABI.
+    pub unsafe fn register_c_function(
+        &mut self,
+        name: &str,
+        declaration: crate::c_abi::CFunctionDeclaration,
+    ) -> Result<(), String> {
+        if name.is_empty() || !name.chars().enumerate().all(|(i, ch)| {
+            if i == 0 { ch == '_' || ch.is_ascii_alphabetic() }
+            else { ch == '_' || ch.is_ascii_alphanumeric() }
+        }) {
+            return Err("Mosh C function binding name must be a valid identifier".into());
+        }
+        match (declaration.signature.parameters.as_slice(), declaration.signature.result) {
+            ([crate::c_abi::CAbiType::Int], crate::c_abi::CAbiType::Int)
+            | ([crate::c_abi::CAbiType::Double], crate::c_abi::CAbiType::Double) => {}
+            _ => return Err("registered Mosh C functions currently support only CInt -> CInt and CDouble -> CDouble".into()),
+        }
+        if self.c_functions.contains_key(name) || self.functions.contains_key(name) {
+            return Err(format!("function '{name}' is already registered"));
+        }
+        self.c_functions.insert(name.to_owned(), declaration);
+        Ok(())
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
@@ -1298,6 +1327,13 @@ impl Interpreter {
                 RuntimeArgument::SharedReference(cell) => { args.push(cell.borrow().clone()); mutable_references.push(None); shared_references.push(Some(cell)); }
                 RuntimeArgument::MutableReference(cell) => { args.push(cell.borrow().clone()); mutable_references.push(Some(cell)); shared_references.push(None); }
             }
+        }
+        if let Some(declaration) = self.c_functions.get(name).cloned() {
+            if mutable_references.iter().any(Option::is_some) || shared_references.iter().any(Option::is_some) {
+                return Err(self.error("native C functions do not accept Mosh reference arguments", span));
+            }
+            return unsafe { self.invoke_c_function(&declaration, &args) }
+                .map_err(|message| self.error(&message, span));
         }
         if crate::builtins::is_builtin(name) && name != "print" && (mutable_references.iter().any(Option::is_some) || shared_references.iter().any(Option::is_some)) {
             return Err(self.error("built-in functions do not accept explicit reference arguments", span));
