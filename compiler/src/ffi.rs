@@ -9,13 +9,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use crate::interpreter::Interpreter;
-use crate::device_stream::LumaFrame;
+use crate::device_stream::{LumaFrame, SensorReading};
 use std::sync::Mutex;
 use crate::{lexer, parser, semantic, typecheck};
 
 pub struct MoshRuntime {
     interpreter: Interpreter,
     latest_camera_frame: Mutex<Option<LumaFrame>>,
+    latest_sensor_event: Mutex<Option<SensorReading>>,
 }
 
 impl MoshRuntime {
@@ -23,6 +24,7 @@ impl MoshRuntime {
         Self {
             interpreter: Interpreter::with_device_backend(backend),
             latest_camera_frame: Mutex::new(None),
+            latest_sensor_event: Mutex::new(None),
         }
     }
 }
@@ -69,6 +71,7 @@ pub extern "C" fn mosh_runtime_new() -> *mut MoshRuntime {
         Box::into_raw(Box::new(MoshRuntime {
             interpreter: Interpreter::new(),
             latest_camera_frame: Mutex::new(None),
+            latest_sensor_event: Mutex::new(None),
         }))
     })
     .unwrap_or(ptr::null_mut())
@@ -168,6 +171,39 @@ pub unsafe extern "C" fn mosh_runtime_submit_camera_frame(
 pub fn latest_camera_frame(runtime: &MoshRuntime) -> Option<LumaFrame> {
     runtime.latest_camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }
+
+/// Submit a copied platform sensor event to the runtime.
+///
+/// # Safety
+/// runtime must be live and values must point to values_len readable floats.
+/// The host must serialize submission with evaluation and destruction.
+#[no_mangle]
+pub unsafe extern "C" fn mosh_runtime_submit_sensor_event(
+    runtime: *mut MoshRuntime, sensor_type: i32, timestamp_ns: u64,
+    accuracy: i32, values: *const f32, values_len: usize,
+) -> bool {
+    if runtime.is_null() || values.is_null() || values_len == 0 || values_len > crate::device_stream::MAX_SENSOR_VALUES {
+        return false;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer validity is part of this function's caller contract.
+        let copied = std::slice::from_raw_parts(values, values_len).to_vec();
+        let Ok(event) = SensorReading::new(sensor_type, timestamp_ns, accuracy, copied) else { return false; };
+        let slot = &(*runtime).latest_sensor_event;
+        match slot.lock() {
+            Ok(mut guard) => *guard = Some(event.clone()),
+            Err(poisoned) => *poisoned.into_inner() = Some(event.clone()),
+        }
+        (*runtime).interpreter.set_sensor_event(Some(event));
+        true
+    })).unwrap_or(false)
+}
+
+/// Clone the latest validated sensor event for a runtime consumer.
+pub fn latest_sensor_event(runtime: &MoshRuntime) -> Option<SensorReading> {
+    runtime.latest_sensor_event.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
 /// Return the Mosh runtime version as an owned C string.
 ///
 /// # Safety
