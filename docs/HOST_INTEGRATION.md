@@ -82,6 +82,25 @@ assert_eq!(result, Value::Float(1.0));
 
 This is an embedding-host API, not yet an `.mosh` source-language declaration or call. The embedding host must trust the named library and guarantee that the symbol really implements the declared C ABI; the call is unsafe because a mismatched native signature can cause undefined behavior. Pointer arguments, C strings, structs/unions, callbacks, variadic calls, multi-argument interpreter calls, and source-level `extern "C"` execution are not supported by this bridge.
 
+
+### Registering a native function for Mosh source calls
+
+An embedding host can register a validated scalar declaration before executing a program. The registered name is then callable using ordinary Mosh call syntax:
+
+```rust
+let mut runtime = Interpreter::new();
+let abs = CFunctionDeclaration::new(
+    "C", "libc.so.6", "abs", &["CInt"], "CInt"
+)?;
+unsafe { runtime.register_c_function("native_abs", abs)?; }
+
+let tokens = moshc::lexer::tokenize("native_abs(-41)\\n")?;
+let program = moshc::parser::parse(&tokens)?;
+let result = runtime.execute(&program)?;
+```
+
+The registration and invocation are unsafe host operations: only register libraries and symbols that the host trusts and whose real binary ABI matches the declaration. Mosh source does not load arbitrary libraries itself. Registered native functions are interpreter-instance bindings and are not automatically inherited by imported module interpreters. Current executable source-call signatures remain one-argument `CInt -> CInt` and `CDouble -> CDouble`; pointer and reference arguments are rejected.
+
 ## Device backends
 
 The default C ABI runtime uses the Linux/Android procfs/sysfs backend where available. The Android JNI wrapper injects an Android framework backend for battery telemetry and composes the procfs/sysfs backend for memory, CPU, and storage. Rust hosts can inject a custom DeviceBackend through Interpreter::with_device_backend.
