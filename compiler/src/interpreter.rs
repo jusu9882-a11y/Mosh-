@@ -2767,6 +2767,31 @@ mod tests {
     }
 
     #[test]
+    fn http_get_sends_validated_custom_headers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.contains("X-Test: mosh\r\n"));
+            assert!(request.contains("Accept-Language: en\r\n"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+        let source = format!("web.http.get(\"http://{address}/headers\", 2000, {{\"X-Test\": \"mosh\", \"Accept-Language\": \"en\"}})\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_custom_headers_reject_runtime_managed_fields() {
+        let error = run("web.http.get(\"http://127.0.0.1/\", 1000, {\"Content-Length\": \"0\"})\n").unwrap_err();
+        assert!(error.message.contains("managed by the Mosh runtime"));
+    }
+
+    #[test]
     fn http_get_parses_status_headers_and_body_from_loopback_server() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
