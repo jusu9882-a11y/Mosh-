@@ -62,11 +62,33 @@ The default C ABI runtime uses the Linux/Android procfs/sysfs backend where avai
 
 The C ABI currently uses the default backend; a C callback table for custom native device backends is not yet part of the ABI. The Android JNI entry point accepts an AndroidDeviceHost object for battery and SensorManager callbacks and forwards validated, copied CameraX luminance frames into Rust-owned memory. Sensor inventory metadata is available through `device.sensors.list()`. Wi-Fi active-transport status and NFC hardware/enabled status are also exposed; live sensor event streams, Wi-Fi scanning/connection, Bluetooth operations, NFC tag operations, GPS, and microphone still need dedicated adapters. Native evaluation runs semantic name resolution and static type checking before executing source, matching the CLI file runner. iOS protected-resource APIs and Windows WinRT/Win32 APIs still require dedicated platform adapters and physical-device verification.
 
-## C function signature groundwork
+## Calling native C libraries from Rust hosts
 
-The Rust library now exposes a validated scalar C ABI signature model in `moshc::c_abi`. It recognizes `CVoid` (return type only), `CBool`, `CChar`, `CUChar`, `CShort`, `CUShort`, `CInt`, `CUInt`, `CLongLong`, `CULongLong`, `CSize`, `CFloat`, `CDouble`, and opaque `CPtr`. Unknown types and `CVoid` parameters are rejected. Any signature containing `CPtr` is marked as requiring an unsafe boundary.
+The Rust library exposes a deliberately explicit dynamic-loading API in `moshc::c_library::CLibrary`. It can load a shared library and invoke these fixed scalar C signatures:
 
-This is signature validation groundwork, not yet source-level `extern "C"` declarations or dynamic calls into native libraries. Struct-by-value layouts, C strings, variadic calls, callbacks, and pointer ownership contracts remain unsupported until their ABI and lifetime rules are implemented and tested.
+- `int function(void)`
+- `int function(int)`
+- `int function(int, int)`
+- `double function(double)`
+- `void function(void)`
+
+Example:
+
+~~~rust
+use moshc::c_library::CLibrary;
+
+// SAFETY: trust the library and verify the exported symbol's exact C signature.
+let library = unsafe { CLibrary::open("libexample.so")? };
+// SAFETY: example_add must be exported as int example_add(int, int).
+let sum = unsafe { library.call_i32_2(b"example_add\\0", 20, 22)? };
+assert_eq!(sum, 42);
+~~~
+
+The library handle owns the loaded module and must remain alive while its symbols are used. Every call is `unsafe`: the caller is responsible for selecting the exact symbol and matching its actual C ABI signature. A mismatched signature can cause undefined behavior. Missing libraries and symbols are returned as errors rather than panics.
+
+The `moshc::c_abi` module separately validates scalar signature types (`CVoid` as return-only, `CBool`, `CChar`, `CUChar`, `CShort`, `CUShort`, `CInt`, `CUInt`, `CLongLong`, `CULongLong`, `CSize`, `CFloat`, `CDouble`, and opaque `CPtr`) and range-checks scalar marshalling.
+
+This is a Rust-host integration API, **not yet Mosh source-level `extern "C"` syntax**. Struct-by-value layouts, C strings, variadic calls, callbacks, automatic pointer ownership, and safe pointer dereferencing remain unsupported. Do not pass pointers until a separate ownership/lifetime contract is in place.
 
 ## Security
 
