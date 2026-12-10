@@ -2017,6 +2017,9 @@ impl Interpreter {
                         if matches!(normalized.as_str(), "host" | "content-length" | "transfer-encoding" | "connection" | "user-agent" | "accept") {
                             return Err(self.error(&format!("HTTP header '{raw_name}' is managed by the Mosh runtime"), span));
                         }
+                        if custom_headers.contains_key(&normalized) {
+                            return Err(self.error(&format!("duplicate HTTP request header '{raw_name}' (header names are case-insensitive)"), span));
+                        }
                         custom_headers.insert(normalized, (raw_name.clone(), header_value.clone()));
                     }
                 }
@@ -2794,6 +2797,12 @@ mod tests {
     fn http_custom_headers_reject_runtime_managed_fields() {
         let error = run("web.http.get(\"http://127.0.0.1/\", 1000, {\"Content-Length\": \"0\"})\n").unwrap_err();
         assert!(error.message.contains("managed by the Mosh runtime"));
+    }
+
+    #[test]
+    fn http_custom_headers_reject_case_insensitive_duplicates() {
+        let error = run("web.http.get(\"http://127.0.0.1/\", {\"X-Test\": \"one\", \"x-test\": \"two\"})\n").unwrap_err();
+        assert!(error.message.contains("duplicate HTTP request header"));
     }
 
     #[test]
