@@ -127,7 +127,7 @@ mosh.detachSensorStream()
 
 The stream validates its queue capacity and sampling period, checks that the requested sensor exists, copies event values before returning from Android's callback, and uses a bounded queue that drops the oldest event when consumers fall behind. A dedicated callback thread keeps sensor callbacks away from the UI thread. It does not invent values or request permissions for ordinary motion/environment sensors. Some sensor types and Android versions have additional privacy or permission restrictions; the host application remains responsible for satisfying those platform requirements.
 
-The current sensor stream is a Kotlin host API. It is not yet exposed as a Mosh-language `device.sensors.subscribe()` builtin; that requires a native event bridge and is tracked as remaining Round 5 work.
+Each polled reading is copied through JNI into validated Rust-owned runtime state. Mosh source can read the latest event with `device.sensors.latest()`, which returns a dictionary containing `type`, `timestamp_ns`, `accuracy`, and `values`. The host controls sampling and polling; Mosh reads the most recently submitted event and does not start Android sensor hardware itself.
 
 ## Current implementation boundaries
 
@@ -135,8 +135,23 @@ The current sensor stream is a Kotlin host API. It is not yet exposed as a Mosh-
 - Camera frames are polled by the Kotlin host, copied through JNI into validated Rust-owned memory (maximum 16 MiB), and exposed to Mosh source through `device.camera.frame()`, `device.camera.latest_frame()`, `device.camera.capture()`, and `device.camera.pixel(x, y)`. Capture methods read the latest frame already delivered by the host; they do not start the Android camera themselves.
 - Android framework battery telemetry is available through `AndroidDeviceHost` and the JNI backend.
 - The default Rust backend reads Linux/Android procfs/sysfs memory, CPU, and storage telemetry where the process has access.
-- SensorManager hardware inventory is implemented through `device.sensors.list()`. Wi-Fi hardware/active-transport status and NFC hardware/enabled status are also exposed. A lifecycle-aware bounded Kotlin sensor stream is now available through `MoshRuntime.attachSensorStream()`, `startSensorStream()`, and `pollSensorEvent()`; the Mosh-language subscription builtin and native event bridge are not implemented yet. Wi-Fi scanning/connection, Bluetooth, NFC tag operations, GPS, microphone, and other hardware adapters remain unimplemented.
+- SensorManager hardware inventory is implemented through `device.sensors.list()`. A lifecycle-aware bounded Kotlin sensor stream is available through `MoshRuntime.attachSensorStream()`, `startSensorStream()`, and `pollSensorEvent()`. Polling submits each copied event through JNI into Rust-owned runtime state; Mosh programs read it with `device.sensors.latest()`. This is a latest-reading API, not an asynchronous Mosh callback/subscription yet. Wi-Fi hardware/active-transport status and NFC hardware/enabled status are also exposed. Wi-Fi scanning/connection, Bluetooth, NFC tag operations, GPS, microphone, and other hardware adapters remain unimplemented.
 - The Android CI job cross-compiles the Rust runtime for the three packaged ABIs and assembles the Android library AAR. It does not install the AAR on a physical device; sensor delivery, camera permissions, BatteryManager telemetry, and native loading still require device-level validation.
+
+### Reading live sensor events from Mosh source
+
+The Android host must attach/start a sensor and poll at least one event before this call:
+
+```mosh
+let reading = device.sensors.latest()
+let sensor_type = reading["type"]
+let timestamp = reading["timestamp_ns"]
+let accuracy = reading["accuracy"]
+let axes = reading["values"]
+print(axes)
+```
+
+`device.sensors.latest()` returns the most recent event submitted by the Android host. It reports a runtime error before the first event is delivered. Sensor callbacks and polling remain host-managed; the Mosh program does not itself request Android permissions or start/stop hardware.
 
 ### Using camera frames from Mosh source
 
