@@ -4050,4 +4050,32 @@ len(mounts) + len(alias_mounts)
         server.join().unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn interpreter_host_bridge_invokes_validated_native_c_scalars() {
+        let interpreter = Interpreter::new();
+        let integer = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libc.so.6", "abs", &["CInt"], "CInt",
+        ).unwrap();
+        let result = unsafe {
+            interpreter.invoke_c_function(&integer, &[Value::Integer(-29)])
+        }.unwrap();
+        assert_eq!(result, Value::Integer(29));
+
+        let floating = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libm.so.6", "cos", &["CDouble"], "CDouble",
+        ).unwrap();
+        let result = unsafe {
+            interpreter.invoke_c_function(&floating, &[Value::Float(0.0)])
+        }.unwrap();
+        assert_eq!(result, Value::Float(1.0));
+
+        assert!(unsafe {
+            interpreter.invoke_c_function(&integer, &[Value::Float(2.0)])
+        }.is_err());
+        assert!(unsafe {
+            interpreter.invoke_c_function(&integer, &[Value::Integer(i64::MAX)])
+        }.is_err());
+    }
+
 }
