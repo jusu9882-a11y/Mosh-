@@ -7,5 +7,6 @@ function scale(value: Float) -> Float:
 
 let result = scale(3)
 if result != 11.0:
-    return 1 / 0
-return 0
+    let failure = 1 / 0
+else:
+    let passed = 1
