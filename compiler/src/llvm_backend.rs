@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn lowers_short_circuit_logical_and_and_or() {
-        let and_ir = lower("let result = 0 & (1 / 0)\\nreturn result\\n").unwrap();
+        let and_ir = lower("let result = 0 & (1 / 0)\nreturn result\n").unwrap();
         assert!(and_ir.contains("br i1"));
         assert!(and_ir.contains("logic_rhs0:"));
         assert!(and_ir.contains("logic_short0:"));
@@ -504,7 +504,7 @@ mod tests {
         // The potentially trapping RHS must be emitted only in the RHS block.
         assert!(and_ir.contains("call void @llvm.trap()"));
 
-        let or_ir = lower("let result = 1 | (1 / 0)\\nreturn result\\n").unwrap();
+        let or_ir = lower("let result = 1 | (1 / 0)\nreturn result\n").unwrap();
         assert!(or_ir.contains("phi i64 [ 1, %logic_short0 ]"));
         assert!(or_ir.contains("logic_end0:"));
     }
