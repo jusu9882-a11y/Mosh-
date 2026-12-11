@@ -1,0 +1,12 @@
+@ Native Float execution smoke test: parameters, returns, nested calls, and comparison.
+function add(a: Float, b: Float) -> Float:
+    return a + b
+
+function scale(value: Float) -> Float:
+    return add(value, 2.5) * 2.0
+
+let result = scale(3.0)
+if result != 11.0:
+    let failure = 1 / 0
+else:
+    let passed = 1

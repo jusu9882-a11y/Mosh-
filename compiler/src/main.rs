@@ -1,9 +1,10 @@
-use moshc::{interpreter, lexer, parser, semantic, typecheck};
+use moshc::{interpreter, lexer, llvm_backend, parser, semantic, typecheck};
 
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -15,12 +16,16 @@ fn print_help() {
     println!("    mosh run <source.mosh>");
     println!("    mosh check <source.mosh>");
     println!("    mosh test <test.mosh>");
+    println!("    mosh compile-ir <source.mosh> [output.ll]");
+    println!("    mosh compile <source.mosh> [output]");
     println!("    mosh lex <source.mosh>");
     println!("    mosh parse <source.mosh>");
     println!("    mosh --version");
     println!();
     println!("Mosh runs source files directly in its interpreter.");
-    println!("No native compiler or executable-generation command is provided.");
+    println!("compile-ir emits LLVM IR for the initial integer subset.");
+    println!("compile invokes clang to produce a native executable.");
+    println!("Unsupported language constructs are rejected by this experimental backend.");
     println!("The check command runs semantic and type diagnostics.");
     println!("The test command runs a Mosh test file; use assert() for checks.");
 }
@@ -49,6 +54,69 @@ fn parse_source(path: &str, source: &str) -> Option<parser::Program> {
         Err(error) => { eprintln!("mosh: {path}: {error}"); return None; }
     };
     parse_program(path, &tokens)
+}
+
+
+fn checked_llvm_ir(path: &str) -> Result<String, ExitCode> {
+    if !path.ends_with(".mosh") {
+        eprintln!("mosh: expected a .mosh source file");
+        return Err(ExitCode::from(2));
+    }
+    let source = read_source(path)?;
+    let program = parse_source(path, &source).ok_or_else(|| ExitCode::from(1))?;
+    if let Err(errors) = semantic::analyze(&program) {
+        for error in errors { eprintln!("mosh: {path}: {error}"); }
+        return Err(ExitCode::from(1));
+    }
+    if let Err(errors) = typecheck::check(&program) {
+        for error in errors { eprintln!("mosh: {path}: {error}"); }
+        return Err(ExitCode::from(1));
+    }
+    llvm_backend::emit_module(&program).map_err(|error| {
+        eprintln!("mosh: {path}: LLVM code generation failed: {error}");
+        ExitCode::from(1)
+    })
+}
+
+fn compile_output_path(source: &str, requested: Option<String>, extension: &str) -> PathBuf {
+    requested.map(PathBuf::from).unwrap_or_else(|| Path::new(source).with_extension(extension))
+}
+
+fn run_compile_ir(path: &str, requested_output: Option<String>) -> ExitCode {
+    let ir = match checked_llvm_ir(path) { Ok(ir) => ir, Err(code) => return code };
+    let output = compile_output_path(path, requested_output, "ll");
+    match fs::write(&output, ir) {
+        Ok(()) => { println!("LLVM IR written to {}", output.display()); ExitCode::SUCCESS }
+        Err(error) => { eprintln!("mosh: cannot write '{}': {error}", output.display()); ExitCode::from(1) }
+    }
+}
+
+fn run_compile(path: &str, requested_output: Option<String>) -> ExitCode {
+    let ir = match checked_llvm_ir(path) { Ok(ir) => ir, Err(code) => return code };
+    let output = compile_output_path(path, requested_output, if cfg!(windows) { "exe" } else { "out" });
+    let ir_path = output.with_extension("ll");
+    if let Err(error) = fs::write(&ir_path, ir) {
+        eprintln!("mosh: cannot write '{}': {error}", ir_path.display());
+        return ExitCode::from(1);
+    }
+    let result = Command::new("clang")
+        .arg("-x").arg("ir").arg(&ir_path).arg("-O0").arg("-o").arg(&output)
+        .status();
+    let _ = fs::remove_file(&ir_path);
+    match result {
+        Ok(status) if status.success() => {
+            println!("Native executable written to {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Ok(status) => {
+            eprintln!("mosh: clang failed with status {status}");
+            ExitCode::from(status.code().unwrap_or(1).clamp(1, 255) as u8)
+        }
+        Err(error) => {
+            eprintln!("mosh: cannot start clang: {error}. Install LLVM/Clang and ensure 'clang' is on PATH.");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_file(path: &str) -> ExitCode {
@@ -184,6 +252,14 @@ fn main() -> ExitCode {
         Some("run") => match args.next() {
             Some(path) => run_file(&path),
             None => { eprintln!("mosh: 'run' requires a .mosh file"); ExitCode::from(2) }
+        },
+        Some("compile-ir") => match args.next() {
+            Some(path) => run_compile_ir(&path, args.next()),
+            None => { eprintln!("compile-ir requires a .mosh file"); ExitCode::from(2) }
+        },
+        Some("compile") => match args.next() {
+            Some(path) => run_compile(&path, args.next()),
+            None => { eprintln!("compile requires a .mosh file"); ExitCode::from(2) }
         },
         Some("repl") => run_repl(),
         Some("lex") => match args.next() {

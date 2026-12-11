@@ -42,7 +42,7 @@ impl ModuleRegistry {
                 ModuleDescriptor {
                     namespace: "web",
                     implemented: true,
-                    description: "HTTP/1.x client for plain HTTP; HTTPS, WebSocket, and server APIs are not yet implemented",
+                    description: "Synchronous HTTP/1.x client over HTTP and certificate-verified HTTPS with bounded redirects; WebSocket and server APIs are not yet implemented",
                     modules: &["http"],
                 },
                 ModuleDescriptor {

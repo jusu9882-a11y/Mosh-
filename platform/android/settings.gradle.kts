@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "mosh-android"
-include(":mosh-android")
+include(":mosh-android", ":sensor-demo")

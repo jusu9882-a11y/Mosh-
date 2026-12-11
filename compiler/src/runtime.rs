@@ -253,9 +253,260 @@ impl Drop for Allocation {
     }
 }
 
+/// Owned UTF-8 string storage with a stable C-compatible header.
+///
+/// The payload is owned by this value. Its fields are private so safe callers
+/// cannot violate allocation or UTF-8 invariants. The header is repr(C).
+#[repr(C)]
+pub struct RuntimeString {
+    data: *mut u8,
+    len: usize,
+    capacity: usize,
+}
+
+impl RuntimeString {
+    /// Copy a UTF-8 string into runtime-owned storage.
+    pub fn new(value: &str) -> Self {
+        let mut bytes = value.as_bytes().to_vec();
+        let result = Self {
+            data: bytes.as_mut_ptr(),
+            len: bytes.len(),
+            capacity: bytes.capacity(),
+        };
+        std::mem::forget(bytes);
+        result
+    }
+
+    /// Borrow the string as UTF-8.
+    pub fn as_str(&self) -> &str {
+        // SAFETY: constructors guarantee valid UTF-8 for the owned bytes.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.data, self.len)) }
+    }
+
+    pub fn as_ptr(&self) -> *const u8 { self.data.cast_const() }
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+
+    /// Transfer ownership of the allocation to an ABI caller.
+    pub fn into_raw_parts(self) -> (*mut u8, usize, usize) {
+        let this = std::mem::ManuallyDrop::new(self);
+        (this.data, this.len, this.capacity)
+    }
+
+    /// Reconstruct an owned string from a previously transferred allocation.
+    ///
+    /// # Safety
+    /// The parts must be the exact parts of a live Rust Vec<u8>, capacity must
+    /// be at least len, bytes must be valid UTF-8, and ownership transfers once.
+    pub unsafe fn from_raw_parts(
+        data: *mut u8,
+        len: usize,
+        capacity: usize,
+    ) -> Result<Self, std::str::Utf8Error> {
+        // SAFETY: allocation validity and ownership are the caller's contract.
+        let bytes = unsafe { Vec::from_raw_parts(data, len, capacity) };
+        std::str::from_utf8(&bytes)?;
+        let mut bytes = std::mem::ManuallyDrop::new(bytes);
+        Ok(Self { data: bytes.as_mut_ptr(), len: bytes.len(), capacity: bytes.capacity() })
+    }
+}
+
+impl Clone for RuntimeString {
+    fn clone(&self) -> Self { Self::new(self.as_str()) }
+}
+impl std::fmt::Debug for RuntimeString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RuntimeString").field(&self.as_str()).finish()
+    }
+}
+impl PartialEq for RuntimeString {
+    fn eq(&self, other: &Self) -> bool { self.as_str() == other.as_str() }
+}
+impl Eq for RuntimeString {}
+impl Drop for RuntimeString {
+    fn drop(&mut self) {
+        // SAFETY: this value uniquely owns the Vec allocation captured at construction.
+        unsafe { drop(Vec::from_raw_parts(self.data, self.len, self.capacity)); }
+    }
+}
+impl From<&str> for RuntimeString {
+    fn from(value: &str) -> Self { Self::new(value) }
+}
+impl std::fmt::Display for RuntimeString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Dynamically sized owned collection with a C-compatible data/length/capacity
+/// header. The element type must have a compatible layout before this header
+/// is shared with a foreign caller.
+#[repr(C)]
+pub struct RuntimeList<T> {
+    data: *mut T,
+    len: usize,
+    capacity: usize,
+    marker: std::marker::PhantomData<T>,
+}
+
+impl<T> RuntimeList<T> {
+    pub fn new() -> Self {
+        Self {
+            data: std::ptr::NonNull::<T>::dangling().as_ptr(),
+            len: 0,
+            capacity: 0,
+            marker: std::marker::PhantomData,
+        }
+    }
+
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn capacity(&self) -> usize { self.capacity }
+
+    pub fn as_slice(&self) -> &[T] {
+        // SAFETY: the fields always describe the live Vec allocation.
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: &mut self guarantees exclusive access to the elements.
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
+    }
+
+    pub fn get(&self, index: usize) -> Option<&T> {
+        self.as_slice().get(index)
+    }
+
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.as_mut_slice().get_mut(index)
+    }
+
+    pub fn push(&mut self, value: T) {
+        // Keep the reconstructed Vec in ManuallyDrop while growing it. If
+        // Vec::push panics (for example, on capacity overflow), unwinding must
+        // not free the allocation while self still stores its original parts.
+        // SAFETY: this object uniquely owns the allocation represented by its fields.
+        let mut values = std::mem::ManuallyDrop::new(unsafe {
+            Vec::from_raw_parts(self.data, self.len, self.capacity)
+        });
+        values.push(value);
+        self.data = values.as_mut_ptr();
+        self.len = values.len();
+        self.capacity = values.capacity();
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        // SAFETY: this object uniquely owns the allocation represented by its fields.
+        let mut values = unsafe { Vec::from_raw_parts(self.data, self.len, self.capacity) };
+        let result = values.pop();
+        self.data = values.as_mut_ptr();
+        self.len = values.len();
+        self.capacity = values.capacity();
+        std::mem::forget(values);
+        result
+    }
+
+    pub fn into_raw_parts(self) -> (*mut T, usize, usize) {
+        let this = std::mem::ManuallyDrop::new(self);
+        (this.data, this.len, this.capacity)
+    }
+
+    /// # Safety
+    /// Parts must be the exact parts of a live Vec<T> allocation, with
+    /// capacity >= len, transferred to this value exactly once.
+    pub unsafe fn from_raw_parts(data: *mut T, len: usize, capacity: usize) -> Self {
+        Self { data, len, capacity, marker: std::marker::PhantomData }
+    }
+}
+
+impl<T> Default for RuntimeList<T> {
+    fn default() -> Self { Self::new() }
+}
+impl<T: Clone> Clone for RuntimeList<T> {
+    fn clone(&self) -> Self {
+        let mut cloned = Self::new();
+        for value in self.as_slice() { cloned.push(value.clone()); }
+        cloned
+    }
+}
+impl<T: std::fmt::Debug> std::fmt::Debug for RuntimeList<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+impl<T: PartialEq> PartialEq for RuntimeList<T> {
+    fn eq(&self, other: &Self) -> bool { self.as_slice() == other.as_slice() }
+}
+impl<T: Eq> Eq for RuntimeList<T> {}
+impl<T> Drop for RuntimeList<T> {
+    fn drop(&mut self) {
+        // SAFETY: this value uniquely owns the Vec allocation captured at construction.
+        unsafe { drop(Vec::from_raw_parts(self.data, self.len, self.capacity)); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_string_owns_utf8_and_clones_independently() {
+        let original = RuntimeString::new("Mosh 🦀");
+        let cloned = original.clone();
+        assert_eq!(original.as_str(), "Mosh 🦀");
+        assert_eq!(cloned.as_str(), "Mosh 🦀");
+        assert_eq!(original, cloned);
+        assert_eq!(original.len(), "Mosh 🦀".len());
+        assert!(!original.is_empty());
+    }
+
+    #[test]
+    fn runtime_string_round_trips_ownership_through_raw_abi_parts() {
+        let value = RuntimeString::new("native runtime");
+        let (data, len, capacity) = value.into_raw_parts();
+        // SAFETY: these exact parts were just transferred from RuntimeString.
+        let restored = unsafe { RuntimeString::from_raw_parts(data, len, capacity) }.unwrap();
+        assert_eq!(restored.as_str(), "native runtime");
+    }
+
+    #[test]
+    fn runtime_string_supports_empty_values() {
+        let value = RuntimeString::new("");
+        assert!(value.is_empty());
+        assert_eq!(value.as_str(), "");
+    }
+
+    #[test]
+    fn runtime_list_grows_indexes_pops_and_clones() {
+        let mut values = RuntimeList::new();
+        values.push(10);
+        values.push(20);
+        values.push(30);
+        assert_eq!(values.len(), 3);
+        assert_eq!(values.get(1), Some(&20));
+        *values.get_mut(1).unwrap() = 25;
+        assert_eq!(values.pop(), Some(30));
+        let cloned = values.clone();
+        assert_eq!(cloned.as_slice(), &[10, 25]);
+        assert_eq!(values.as_slice(), &[10, 25]);
+    }
+
+    #[test]
+    fn runtime_list_transfers_ownership_through_raw_parts() {
+        let mut values = RuntimeList::new();
+        values.push(String::from("owned"));
+        let (data, len, capacity) = values.into_raw_parts();
+        // SAFETY: these exact parts were just transferred from RuntimeList.
+        let restored = unsafe { RuntimeList::from_raw_parts(data, len, capacity) };
+        assert_eq!(restored.get(0).map(String::as_str), Some("owned"));
+    }
+
+    #[test]
+    fn runtime_list_handles_empty_storage() {
+        let values = RuntimeList::<u64>::new();
+        assert!(values.is_empty());
+        assert!(values.as_slice().is_empty());
+    }
 
     #[test]
     fn allocation_failure_is_reported_without_constructing_invalid_memory() {

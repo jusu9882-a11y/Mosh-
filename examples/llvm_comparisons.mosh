@@ -1,0 +1,30 @@
+let equal = 4 == 4
+let different = 4 != 5
+let less = 3 < 4
+let less_equal = 4 <= 4
+let greater = 5 > 4
+let greater_equal = 5 >= 5
+if equal:
+    let passed_equal = 1
+else:
+    let failure_equal = 1 / 0
+if different:
+    let passed_different = 1
+else:
+    let failure_different = 1 / 0
+if less:
+    let passed_less = 1
+else:
+    let failure_less = 1 / 0
+if less_equal:
+    let passed_less_equal = 1
+else:
+    let failure_less_equal = 1 / 0
+if greater:
+    let passed_greater = 1
+else:
+    let failure_greater = 1 / 0
+if greater_equal:
+    let passed_greater_equal = 1
+else:
+    let failure_greater_equal = 1 / 0

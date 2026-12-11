@@ -1,6 +1,7 @@
 name: Rust compiler checks
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - "compiler/**"
@@ -33,12 +34,59 @@ jobs:
         run: cargo check --all-targets
       - name: Build embeddable runtime library
         run: cargo build --lib
+      - name: Verify static runtime library artifact
+        run: test -f target/debug/libmoshc.a
       - name: Compile and run native C ABI consumer
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I include tests/c_abi_smoke.c -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/c_abi_smoke
           target/c_abi_smoke
+      - name: Compile and run native C++ ABI consumer
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -I include tests/cpp_abi_smoke.cpp -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/cpp_abi_smoke
+          target/cpp_abi_smoke
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
+      - name: Emit LLVM IR for integer example
+        run: |
+          cargo run --bin mosh -- compile-ir ../examples/llvm_integer.mosh target/llvm_integer.ll
+          grep -q "mul i64 6, 7" target/llvm_integer.ll
+      - name: Compile and run native integer example with Clang
+        run: |
+          cargo run --bin mosh -- compile ../examples/llvm_integer.mosh target/llvm_integer
+          ./target/llvm_integer
+      - name: Compile and run native Float functions with Clang
+        run: |
+          cargo run --bin mosh -- compile-ir ../examples/llvm_float_functions.mosh target/llvm_float_functions.ll
+          grep -q "define double @add" target/llvm_float_functions.ll
+          grep -q "define double @scale" target/llvm_float_functions.ll
+          cargo run --bin mosh -- compile ../examples/llvm_float_functions.mosh target/llvm_float_functions
+          ./target/llvm_float_functions
+      - name: Compile and run native comparison example with Clang
+        run: |
+          cargo run --bin mosh -- compile ../examples/llvm_comparisons.mosh target/llvm_comparisons
+          ./target/llvm_comparisons
+      - name: Compile and run native short-circuit logical example with Clang
+        run: |
+          cargo run --bin mosh -- compile ../examples/llvm_short_circuit.mosh target/llvm_short_circuit
+          ./target/llvm_short_circuit
+      - name: Verify native signed division and remainder overflow traps
+        shell: bash
+        run: |
+          ulimit -c 0
+          cargo run --bin mosh -- compile ../examples/llvm_division_overflow.mosh target/llvm_division_overflow
+          if ./target/llvm_division_overflow; then
+            echo "signed division overflow did not trap"
+            exit 1
+          else
+            echo "signed division overflow trapped as expected"
+          fi
+          cargo run --bin mosh -- compile ../examples/llvm_remainder_overflow.mosh target/llvm_remainder_overflow
+          if ./target/llvm_remainder_overflow; then
+            echo "signed remainder overflow did not trap"
+            exit 1
+          else
+            echo "signed remainder overflow trapped as expected"
+          fi
       - name: Run Mosh assertion test file
         run: cargo run --bin mosh -- test ../examples/test_assertions.mosh
       - name: Check valid collection types
@@ -62,7 +110,7 @@ jobs:
       - name: Run exception handling example
         run: cargo run --bin mosh -- run ../examples/exceptions.mosh
       - name: Run module import example
-        run: cargo run --bin mosh -- run ../examples/modules.mosh
+        run: cd .. && cargo run --manifest-path compiler/Cargo.toml --bin mosh -- run examples/modules.mosh
       - name: Run standard library example
         run: cargo run --bin mosh -- run ../examples/standard_library.mosh
       - name: Run namespaced standard library example
@@ -79,3 +127,34 @@ jobs:
           output=$(printf 'mut n = 0\nwhile n < 2:\n    n = n + 1\n\nn\n:quit\n' | cargo run --quiet --bin mosh)
           printf '%s\n' "$output"
           grep -q '2' <<< "$output"
+
+  windows:
+    name: Windows C and C++ interoperability
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: compiler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format Rust sources
+        run: cargo fmt --all
+      - name: Run Rust tests
+        run: cargo test --all-targets
+      - name: Build Windows embeddable runtime DLL
+        run: cargo build --lib
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile and run native C consumer with MSVC
+        shell: pwsh
+        run: |
+          cl /nologo /std:c11 /W4 /WX /I include tests/c_abi_smoke.c /link /LIBPATH:target/debug moshc.dll.lib /OUT:c_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\c_abi_smoke.exe
+      - name: Compile and run native C++ consumer with MSVC
+        shell: pwsh
+        run: |
+          cl /nologo /std:c++17 /W4 /WX /I include tests/cpp_abi_smoke.cpp /link /LIBPATH:target/debug moshc.dll.lib /OUT:cpp_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\cpp_abi_smoke.exe

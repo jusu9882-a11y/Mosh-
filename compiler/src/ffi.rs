@@ -9,20 +9,27 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use crate::interpreter::Interpreter;
-use crate::device_stream::LumaFrame;
+use crate::device_stream::{BoundedQueue, LumaFrame, SensorReading};
 use std::sync::Mutex;
 use crate::{lexer, parser, semantic, typecheck};
 
 pub struct MoshRuntime {
     interpreter: Interpreter,
     latest_camera_frame: Mutex<Option<LumaFrame>>,
+    latest_sensor_event: Mutex<Option<SensorReading>>,
+    sensor_queue: std::sync::Arc<BoundedQueue<SensorReading>>,
 }
 
 impl MoshRuntime {
     pub fn with_backend(backend: std::sync::Arc<dyn crate::device::DeviceBackend>) -> Self {
+        let sensor_queue = std::sync::Arc::new(BoundedQueue::new(64).expect("nonzero sensor queue capacity"));
+        let mut interpreter = Interpreter::with_device_backend(backend);
+        interpreter.set_sensor_queue(sensor_queue.clone());
         Self {
-            interpreter: Interpreter::with_device_backend(backend),
+            interpreter,
             latest_camera_frame: Mutex::new(None),
+            latest_sensor_event: Mutex::new(None),
+            sensor_queue,
         }
     }
 }
@@ -66,9 +73,14 @@ fn into_c_string(value: String) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn mosh_runtime_new() -> *mut MoshRuntime {
     catch_unwind(|| {
+        let sensor_queue = std::sync::Arc::new(BoundedQueue::new(64).expect("nonzero sensor queue capacity"));
+        let mut interpreter = Interpreter::new();
+        interpreter.set_sensor_queue(sensor_queue.clone());
         Box::into_raw(Box::new(MoshRuntime {
-            interpreter: Interpreter::new(),
+            interpreter,
             latest_camera_frame: Mutex::new(None),
+            latest_sensor_event: Mutex::new(None),
+            sensor_queue,
         }))
     })
     .unwrap_or(ptr::null_mut())
@@ -86,7 +98,9 @@ pub unsafe extern "C" fn mosh_runtime_free(runtime: *mut MoshRuntime) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: upheld by this function's caller contract.
-        drop(Box::from_raw(runtime));
+        let boxed = Box::from_raw(runtime);
+        boxed.sensor_queue.close();
+        drop(boxed);
     }));
 }
 
@@ -168,6 +182,40 @@ pub unsafe extern "C" fn mosh_runtime_submit_camera_frame(
 pub fn latest_camera_frame(runtime: &MoshRuntime) -> Option<LumaFrame> {
     runtime.latest_camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }
+
+/// Submit a copied platform sensor event to the runtime.
+///
+/// # Safety
+/// runtime must be live and values must point to values_len readable floats.
+/// The host must serialize submission with evaluation and destruction.
+#[no_mangle]
+pub unsafe extern "C" fn mosh_runtime_submit_sensor_event(
+    runtime: *mut MoshRuntime, sensor_type: i32, timestamp_ns: u64,
+    accuracy: i32, values: *const f32, values_len: usize,
+) -> bool {
+    if runtime.is_null() || values.is_null() || values_len == 0 || values_len > crate::device_stream::MAX_SENSOR_VALUES {
+        return false;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer validity is part of this function's caller contract.
+        let copied = std::slice::from_raw_parts(values, values_len).to_vec();
+        let Ok(event) = SensorReading::new(sensor_type, timestamp_ns, accuracy, copied) else { return false; };
+        let slot = &(*runtime).latest_sensor_event;
+        match slot.lock() {
+            Ok(mut guard) => *guard = Some(event.clone()),
+            Err(poisoned) => *poisoned.into_inner() = Some(event.clone()),
+        }
+        (*runtime).interpreter.set_sensor_event(Some(event.clone()));
+        (*runtime).sensor_queue.push(event);
+        true
+    })).unwrap_or(false)
+}
+
+/// Clone the latest validated sensor event for a runtime consumer.
+pub fn latest_sensor_event(runtime: &MoshRuntime) -> Option<SensorReading> {
+    runtime.latest_sensor_event.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
 /// Return the Mosh runtime version as an owned C string.
 ///
 /// # Safety
@@ -198,6 +246,51 @@ pub unsafe extern "C" fn mosh_string_free(value: *mut c_char) {
 mod tests {
     use super::*;
     use std::ffi::CString;
+
+    #[test]
+    fn native_sensor_event_submission_reaches_mosh_device_namespace() {
+        let runtime = mosh_runtime_new();
+        let values = [0.25f32, -1.5, 9.81];
+        // SAFETY: runtime and values remain valid for this call.
+        assert!(unsafe { mosh_runtime_submit_sensor_event(runtime, 1, 1234, 3, values.as_ptr(), values.len()) });
+        let event = latest_sensor_event(unsafe { &*runtime }).unwrap();
+        assert_eq!(event.sensor_type, 1);
+        assert_eq!(event.timestamp_ns, 1234);
+        assert_eq!(event.accuracy, 3);
+        assert_eq!(event.values, values);
+        let queued_source = CString::new("device.sensors.next(0)").unwrap();
+        // SAFETY: runtime and source are valid for this call.
+        let queued_output = unsafe { mosh_runtime_eval(runtime, queued_source.as_ptr()) };
+        // SAFETY: queued_output is an owned C string returned by the ABI.
+        let queued_json = unsafe { CStr::from_ptr(queued_output) }.to_str().unwrap().to_owned();
+        assert!(queued_json.contains("9.81"), "{queued_json}");
+        // SAFETY: release the queued result exactly once.
+        unsafe { mosh_string_free(queued_output); }
+        let source = CString::new("device.sensors.latest()").unwrap();
+        // SAFETY: runtime and source are valid for this call.
+        let output = unsafe { mosh_runtime_eval(runtime, source.as_ptr()) };
+        // SAFETY: output is an owned C string returned by the ABI.
+        let json = unsafe { CStr::from_ptr(output) }.to_str().unwrap().to_owned();
+        assert!(json.contains("type"), "{json}");
+        assert!(json.contains("accuracy"), "{json}");
+        assert!(json.contains("9.81"), "{json}");
+        // SAFETY: release both allocations exactly once.
+        unsafe { mosh_string_free(output); mosh_runtime_free(runtime); }
+    }
+
+    #[test]
+    fn invalid_sensor_events_do_not_replace_the_last_valid_reading() {
+        let runtime = mosh_runtime_new();
+        let valid = [1.0f32, 2.0, 3.0];
+        let invalid = [f32::NAN];
+        // SAFETY: runtime and arrays remain valid during these calls.
+        assert!(unsafe { mosh_runtime_submit_sensor_event(runtime, 1, 10, 3, valid.as_ptr(), valid.len()) });
+        assert!(!unsafe { mosh_runtime_submit_sensor_event(runtime, 1, 11, 3, invalid.as_ptr(), invalid.len()) });
+        assert!(!unsafe { mosh_runtime_submit_sensor_event(runtime, 0, 12, 3, valid.as_ptr(), valid.len()) });
+        assert_eq!(latest_sensor_event(unsafe { &*runtime }).unwrap().timestamp_ns, 10);
+        // SAFETY: runtime is freed exactly once.
+        unsafe { mosh_runtime_free(runtime) };
+    }
 
     #[test]
     fn native_camera_frame_submission_validates_and_replaces_owned_snapshot() {
