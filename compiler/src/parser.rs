@@ -997,6 +997,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_extern_c_declarations_alongside_normal_source_statements() {
+        let source = "extern \"C\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\\nlet answer: Float = 1.0\\n";
+        let tokens = tokenize(source).expect("source should tokenize");
+        let output = super::parse_with_extern_c(&tokens).expect("mixed source should parse");
+        assert_eq!(output.declarations.len(), 1);
+        assert_eq!(output.declarations[0].symbol, "native_cos");
+        assert_eq!(output.program.statements.len(), 1);
+        assert!(matches!(&output.program.statements[0], Stmt::Let { name, .. } if name == "answer"));
+    }
+
+    #[test]
+    fn rejects_invalid_extern_c_declarations_in_mixed_source() {
+        let source = "extern \"Rust\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\\nlet answer = 1\\n";
+        let tokens = tokenize(source).expect("source should tokenize");
+        let error = super::parse_with_extern_c(&tokens).unwrap_err();
+        assert!(error.message.contains("unsupported ABI"));
+    }
+
+    #[test]
     fn parses_named_lifetimes_on_reference_parameters_and_returns() {
         let program = parsed(
             "function forward(value: &'a String, target: &'b mut String) -> &'a String:\n    return value\n"
