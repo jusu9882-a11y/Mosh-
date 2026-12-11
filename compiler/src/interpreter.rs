@@ -4167,7 +4167,7 @@ len(mounts) + len(alias_mounts)
             "C", "libc.so.6", "abs", &["CInt"], "CInt",
         ).unwrap();
         unsafe { vm.register_c_function("native_abs", abs) }.unwrap();
-        let program = parse(&tokenize("native_abs(1.5)\\n").unwrap()).unwrap();
+        let program = parse(&tokenize("native_abs(1.5)\n").unwrap()).unwrap();
         let error = vm.execute(&program).unwrap_err();
         assert!(error.message.contains("native function type check failed"));
         assert!(error.message.contains("expected Int"));
