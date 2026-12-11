@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_function_parameters() {
-        let error = lower("function bad(value: Int, value: Int) -> Int:\\n    return value\\n").unwrap_err();
+        let error = lower("function bad(value: Int, value: Int) -> Int:\n    return value\n").unwrap_err();
         assert!(error.message.contains("duplicate parameter 'value'"));
     }
 
