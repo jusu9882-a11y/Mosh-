@@ -415,6 +415,24 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Register every validated top-level extern C declaration returned by
+    /// parser::parse_with_extern_c. The source-level function name is the C
+    /// symbol name; each declaration is still subject to the interpreter's
+    /// supported-signature checks and explicit unsafe host trust boundary.
+    ///
+    /// # Safety
+    /// Every declared native library and symbol must implement its declared C ABI.
+    pub unsafe fn register_extern_c_declarations(
+        &mut self,
+        declarations: &[crate::c_abi::CFunctionDeclaration],
+    ) -> Result<(), String> {
+        for declaration in declarations {
+            let binding = declaration.symbol.clone();
+            self.register_c_function(&binding, declaration.clone())?;
+        }
+        Ok(())
+    }
+
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
         *self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = frame;
     }
