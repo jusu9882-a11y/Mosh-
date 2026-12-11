@@ -27,6 +27,7 @@ struct FunctionEmitter {
     variables: HashMap<String, String>,
     next_value: usize,
     next_guard: usize,
+    next_block: usize,
     terminated: bool,
 }
 
@@ -39,6 +40,7 @@ impl FunctionEmitter {
 
     fn emit_expr(&mut self, expr: &Expr) -> Result<String, CodegenError> {
         match expr {
+            Expr::Boolean { value, .. } => Ok(if *value { "1".into() } else { "0".into() }),
             Expr::Integer { value, .. } => {
                 let value = value.parse::<i64>().map_err(|_| CodegenError {
                     message: format!("integer literal '{value}' is outside the i64 range"),
@@ -92,6 +94,34 @@ impl FunctionEmitter {
         }
     }
 
+    fn emit_condition(&mut self, expr: &Expr) -> Result<String, CodegenError> {
+        if let Expr::Binary { left, operator, right, .. } = expr {
+            let predicate = match operator {
+                TokenKind::Equal => "eq",
+                TokenKind::NotEqual => "ne",
+                TokenKind::Less => "slt",
+                TokenKind::LessEqual => "sle",
+                TokenKind::Greater => "sgt",
+                TokenKind::GreaterEqual => "sge",
+                _ => {
+                    let value = self.emit_expr(expr)?;
+                    let result = self.temporary();
+                    writeln!(self.body, "  {result} = icmp ne i64 {value}, 0").unwrap();
+                    return Ok(result);
+                }
+            };
+            let lhs = self.emit_expr(left)?;
+            let rhs = self.emit_expr(right)?;
+            let result = self.temporary();
+            writeln!(self.body, "  {result} = icmp {predicate} i64 {lhs}, {rhs}").unwrap();
+            return Ok(result);
+        }
+        let value = self.emit_expr(expr)?;
+        let result = self.temporary();
+        writeln!(self.body, "  {result} = icmp ne i64 {value}, 0").unwrap();
+        Ok(result)
+    }
+
     fn emit_statement(&mut self, stmt: &Stmt) -> Result<(), CodegenError> {
         if self.terminated {
             return Err(CodegenError {
@@ -99,6 +129,43 @@ impl FunctionEmitter {
             });
         }
         match stmt {
+            Stmt::If { condition, then_body, else_body, .. } => {
+                let condition = self.emit_condition(condition)?;
+                let block = self.next_block;
+                self.next_block += 1;
+                writeln!(self.body, "  br i1 {condition}, label %if_then{block}, label %if_else{block}").unwrap();
+
+                let outer_variables = self.variables.clone();
+                writeln!(self.body, "if_then{block}:").unwrap();
+                self.terminated = false;
+                for statement in then_body {
+                    self.emit_statement(statement)?;
+                }
+                let then_terminated = self.terminated;
+                if !then_terminated {
+                    writeln!(self.body, "  br label %if_end{block}").unwrap();
+                }
+
+                self.variables = outer_variables.clone();
+                writeln!(self.body, "if_else{block}:").unwrap();
+                self.terminated = false;
+                if let Some(else_statements) = else_body {
+                    for statement in else_statements {
+                        self.emit_statement(statement)?;
+                    }
+                }
+                let else_terminated = self.terminated;
+                if !else_terminated {
+                    writeln!(self.body, "  br label %if_end{block}").unwrap();
+                }
+
+                self.variables = outer_variables;
+                self.terminated = then_terminated && else_terminated;
+                if !self.terminated {
+                    writeln!(self.body, "if_end{block}:").unwrap();
+                }
+                Ok(())
+            }
             Stmt::Let { name, value: Some(value), .. } => {
                 if self.variables.contains_key(name) {
                     return Err(CodegenError { message: format!("duplicate local '{name}'") });
@@ -147,10 +214,10 @@ impl FunctionEmitter {
 
 /// Lower a checked Mosh program to LLVM textual IR.
 ///
-/// Supported for this first backend slice: initialized integer locals, integer
-/// assignments, + - * / %, unary minus, expression statements, and return.
-/// Control flow, functions, collections, strings, device APIs and unsafe memory
-/// operations are rejected until their lowering and runtime ABI are implemented.
+/// Supported subset: initialized integer locals, assignments, arithmetic, boolean
+/// and comparison conditions, if/else, expression statements, and return.
+/// Loops, functions, collections, strings, device APIs and unsafe memory operations
+/// remain unsupported until their lowering and runtime ABI are implemented.
 pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
     let mut function = FunctionEmitter::default();
     for statement in &program.statements {
@@ -193,9 +260,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_control_flow_instead_of_emitting_wrong_code() {
-        let error = lower("if true:\n    return 1\n").unwrap_err();
-        assert!(error.message.contains("not supported"));
+    fn lowers_if_else_with_boolean_and_comparison_conditions() {
+        let ir = lower("let value = 4\nif value > 2:\n    return 1\nelse:\n    return 0\n").unwrap();
+        assert!(ir.contains("icmp sgt i64"));
+        assert!(ir.contains("br i1"));
+        assert!(ir.contains("if_then0:"));
+        assert!(ir.contains("if_else0:"));
+        assert!(!ir.contains("if_end0:"));
+
+        let boolean_ir = lower("if true:\n    return 7\nelse:\n    return 8\n").unwrap();
+        assert!(boolean_ir.contains("icmp ne i64 1, 0"));
     }
 
     #[test]
