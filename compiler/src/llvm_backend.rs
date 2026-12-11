@@ -26,6 +26,7 @@ struct FunctionEmitter {
     body: String,
     variables: HashMap<String, String>,
     next_value: usize,
+    next_slot: usize,
     next_guard: usize,
     next_block: usize,
     terminated: bool,
@@ -171,7 +172,8 @@ impl FunctionEmitter {
                     return Err(CodegenError { message: format!("duplicate local '{name}'") });
                 }
                 let value = self.emit_expr(value)?;
-                let slot = format!("%slot{}", self.variables.len());
+                let slot = format!("%slot{}", self.next_slot);
+                self.next_slot += 1;
                 writeln!(self.body, "  {slot} = alloca i64, align 8").unwrap();
                 writeln!(self.body, "  store i64 {value}, ptr {slot}, align 8").unwrap();
                 self.variables.insert(name.clone(), slot);
@@ -291,4 +293,24 @@ mod tests {
         assert!(remainder.contains("icmp eq i64 3, 0"));
         assert!(remainder.contains("srem i64 10, 3"));
     }
+
+    #[test]
+    fn lowers_if_with_one_returning_branch_and_scoped_locals() {
+        let ir = lower("let result = 0\nif result == 0:\n    let branch_value = 5\n    result = branch_value\nresult = result + 1\nreturn result\n").unwrap();
+        assert!(ir.contains("if_then0:"));
+        assert!(ir.contains("if_else0:"));
+        assert!(ir.contains("if_end0:"));
+        assert!(ir.contains("%slot1 = alloca i64"));
+        assert!(ir.contains("%slot2 = alloca i64") == false);
+    }
+
+    #[test]
+    fn lowers_nested_if_blocks_with_unique_labels() {
+        let ir = lower("if true:\n    if false:\n        return 1\n    else:\n        return 2\nelse:\n    return 3\n").unwrap();
+        assert!(ir.contains("if_then0:"));
+        assert!(ir.contains("if_then1:"));
+        assert!(ir.contains("if_else1:"));
+        assert!(ir.contains("if_else0:"));
+    }
+
 }
