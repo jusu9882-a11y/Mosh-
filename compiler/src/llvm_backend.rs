@@ -286,6 +286,7 @@ impl FunctionEmitter {
                 writeln!(self.body, "  br i1 {condition}, label %if_then{block}, label %if_else{block}").unwrap();
 
                 let outer_variables = self.variables.clone();
+                let outer_float_variables = self.float_variables.clone();
                 writeln!(self.body, "if_then{block}:").unwrap();
                 self.terminated = false;
                 for statement in then_body {
@@ -297,6 +298,7 @@ impl FunctionEmitter {
                 }
 
                 self.variables = outer_variables.clone();
+                self.float_variables = outer_float_variables.clone();
                 writeln!(self.body, "if_else{block}:").unwrap();
                 self.terminated = false;
                 if let Some(else_statements) = else_body {
@@ -310,6 +312,7 @@ impl FunctionEmitter {
                 }
 
                 self.variables = outer_variables;
+                self.float_variables = outer_float_variables;
                 self.terminated = then_terminated && else_terminated;
                 if !self.terminated {
                     writeln!(self.body, "if_end{block}:").unwrap();
@@ -329,6 +332,7 @@ impl FunctionEmitter {
                     });
                 }
                 let outer_variables = self.variables.clone();
+                let outer_float_variables = self.float_variables.clone();
                 let slot = format!("%slot{}", self.next_slot);
                 self.next_slot += 1;
                 writeln!(self.body, "  {slot} = alloca i64, align 8").unwrap();
@@ -339,6 +343,7 @@ impl FunctionEmitter {
                         break;
                     }
                     self.variables = outer_variables.clone();
+                    self.float_variables = outer_float_variables.clone();
                     self.variables.insert(name.clone(), slot.clone());
                     let value = self.emit_expr(element)?;
                     writeln!(self.body, "  store i64 {value}, ptr {slot}, align 8").unwrap();
@@ -349,12 +354,14 @@ impl FunctionEmitter {
                 }
 
                 self.variables = outer_variables;
+                self.float_variables = outer_float_variables;
                 Ok(())
             }
             Stmt::While { condition, body, .. } => {
                 let block = self.next_block;
                 self.next_block += 1;
                 let outer_variables = self.variables.clone();
+                let outer_float_variables = self.float_variables.clone();
 
                 writeln!(self.body, "  br label %while_cond{block}").unwrap();
                 writeln!(self.body, "while_cond{block}:").unwrap();
@@ -363,6 +370,7 @@ impl FunctionEmitter {
 
                 writeln!(self.body, "while_body{block}:").unwrap();
                 self.variables = outer_variables.clone();
+                self.float_variables = outer_float_variables.clone();
                 self.terminated = false;
                 for statement in body {
                     self.emit_statement(statement)?;
@@ -374,6 +382,7 @@ impl FunctionEmitter {
                 // The condition-false edge always reaches the exit block, even
                 // when every path through the loop body returns.
                 self.variables = outer_variables;
+                self.float_variables = outer_float_variables;
                 self.terminated = false;
                 writeln!(self.body, "while_end{block}:").unwrap();
                 Ok(())
@@ -548,7 +557,7 @@ mod tests {
 
     #[test]
     fn lowers_float_literals_locals_arithmetic_and_assignments() {
-        let ir = lower("let first = 1.5\\nlet second = first + 2\\nsecond = second * 3.0\\nreturn second\\n").unwrap();
+        let ir = lower("let first = 1.5\nlet second = first + 2\nsecond = second * 3.0\nreturn second\n").unwrap();
         assert!(ir.contains("alloca double, align 8"));
         assert!(ir.contains("store double"));
         assert!(ir.contains("load double"));
@@ -560,9 +569,9 @@ mod tests {
 
     #[test]
     fn rejects_float_to_integer_assignment_and_function_return() {
-        let assignment = lower("let count = 2\\ncount = 1.5\\n").unwrap_err();
+        let assignment = lower("let count = 2\ncount = 1.5\n").unwrap_err();
         assert!(assignment.message.contains("cannot assign a Float expression"));
-        let function_return = lower("function value() -> Int:\\n    return 2.5\\n").unwrap_err();
+        let function_return = lower("function value() -> Int:\n    return 2.5\n").unwrap_err();
         assert!(function_return.message.contains("Float returns from user-defined functions"));
     }
 
