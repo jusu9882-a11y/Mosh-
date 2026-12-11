@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn lowers_user_function_parameters_return_and_call() {
-        let ir = lower("function add(a: Int, b: Int) -> Int:\\n    return a + b\\nlet result = add(20, 22)\\nreturn result\\n").unwrap();
+        let ir = lower("function add(a: Int, b: Int) -> Int:\n    return a + b\nlet result = add(20, 22)\nreturn result\n").unwrap();
         assert!(ir.contains("define i64 @add(i64 %arg0, i64 %arg1)"));
         assert!(ir.contains("call i64 @add(i64 20, i64 22)"));
         assert!(ir.contains("ret i64"));
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn lowers_zero_argument_function_and_nested_calls() {
-        let ir = lower("function answer() -> Int:\\n    return 42\\nfunction twice(value: Int) -> Int:\\n    return value * 2\\nreturn twice(answer())\\n").unwrap();
+        let ir = lower("function answer() -> Int:\n    return 42\nfunction twice(value: Int) -> Int:\n    return value * 2\nreturn twice(answer())\n").unwrap();
         assert!(ir.contains("define i64 @answer()"));
         assert!(ir.contains("call i64 @answer()"));
         assert!(ir.contains("call i64 @twice(i64"));
@@ -495,9 +495,9 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_function_types_and_bad_call_arity() {
-        let type_error = lower("function bad(value: String) -> Int:\\n    return 0\\n").unwrap_err();
+        let type_error = lower("function bad(value: String) -> Int:\n    return 0\n").unwrap_err();
         assert!(type_error.message.contains("only Int/i64 parameters"));
-        let arity_error = lower("function one(value: Int) -> Int:\\n    return value\\nreturn one()\\n").unwrap_err();
+        let arity_error = lower("function one(value: Int) -> Int:\n    return value\nreturn one()\n").unwrap_err();
         assert!(arity_error.message.contains("expects 1 arguments, got 0"));
     }
 
