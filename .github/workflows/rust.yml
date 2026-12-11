@@ -44,6 +44,14 @@ jobs:
           target/cpp_abi_smoke
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
+      - name: Emit LLVM IR for integer example
+        run: |
+          cargo run --bin mosh -- compile-ir ../examples/llvm_integer.mosh target/llvm_integer.ll
+          grep -q "mul i64 6, 7" target/llvm_integer.ll
+      - name: Compile and run native integer example with Clang
+        run: |
+          cargo run --bin mosh -- compile ../examples/llvm_integer.mosh target/llvm_integer
+          ./target/llvm_integer
       - name: Run Mosh assertion test file
         run: cargo run --bin mosh -- test ../examples/test_assertions.mosh
       - name: Check valid collection types
