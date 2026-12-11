@@ -933,6 +933,59 @@ pub fn parse_extern_c_declaration(tokens: &[Token]) -> Result<crate::c_abi::CFun
         .map_err(|e| error(&e.message, name.span))
 }
 
+
+/// Result of parsing a source file that may contain top-level `extern "C"`
+/// declarations. Native declarations are collected separately from executable
+/// statements so they cannot accidentally be executed as ordinary statements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternCProgram {
+    pub program: Program,
+    pub declarations: Vec<crate::c_abi::CFunctionDeclaration>,
+}
+
+/// Parse a complete token stream containing ordinary Mosh statements and
+/// single-line top-level `extern "C" function ... from "..."` declarations.
+/// The returned Program contains all non-FFI statements; declarations are
+/// returned in source order for explicit host registration.
+pub fn parse_with_extern_c(tokens: &[Token]) -> Result<ExternCProgram, ParseError> {
+    let Some(eof) = tokens.last().filter(|token| token.kind == TokenKind::Eof).cloned() else {
+        return parse(tokens).map(|program| ExternCProgram { program, declarations: Vec::new() });
+    };
+
+    let mut executable = Vec::with_capacity(tokens.len());
+    let mut declarations = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        let is_extern = tokens[index].kind == TokenKind::Identifier
+            && tokens[index].lexeme == "extern";
+        if !is_extern {
+            executable.push(tokens[index].clone());
+            index += 1;
+            continue;
+        }
+
+        let start = index;
+        while index < tokens.len()
+            && tokens[index].kind != TokenKind::Newline
+            && tokens[index].kind != TokenKind::Eof
+        {
+            index += 1;
+        }
+        let mut declaration_tokens = tokens[start..index].to_vec();
+        declaration_tokens.push(eof.clone());
+        declarations.push(parse_extern_c_declaration(&declaration_tokens)?);
+        if index < tokens.len() && tokens[index].kind == TokenKind::Newline {
+            index += 1;
+        }
+    }
+
+    if executable.last().is_none_or(|token| token.kind != TokenKind::Eof) {
+        executable.push(eof);
+    }
+    let program = parse(&executable)?;
+    Ok(ExternCProgram { program, declarations })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse, Expr, Stmt};
