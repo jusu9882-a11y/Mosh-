@@ -262,6 +262,16 @@ mod tests {
     }
 
     #[test]
+    fn closing_queue_wakes_a_blocked_reader() {
+        let queue = Arc::new(BoundedQueue::<u8>::new(1).unwrap());
+        let reader_queue = queue.clone();
+        let reader = std::thread::spawn(move || reader_queue.pop_timeout(Duration::from_secs(30)));
+        std::thread::sleep(Duration::from_millis(10));
+        queue.close();
+        assert_eq!(reader.join().unwrap(), QueueRead::Closed);
+    }
+
+    #[test]
     fn frame_validates_layout_and_owns_the_plane() {
         let frame = LumaFrame::new(2, 2, 90, 123, 2, 1, vec![1, 2, 3, 4]).unwrap();
         assert_eq!(frame.width, 2);
