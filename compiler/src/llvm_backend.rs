@@ -918,7 +918,7 @@ return is_large
 
     #[test]
     fn lowers_double_alias_through_shared_native_type_model() {
-        let ir = lower("function scale(value: double) -> double:\\n    return value * 2.0\\nreturn 0\\n").unwrap();
+        let ir = lower("function scale(value: double) -> double:\n    return value * 2.0\nreturn 0\n").unwrap();
         assert!(ir.contains("define double @scale(double %arg0)"));
         assert!(ir.contains("alloca double, align 8"));
         assert!(ir.contains("store double %arg0"));
