@@ -612,8 +612,8 @@ pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
         };
         let mut arguments = Vec::with_capacity(params.len());
         for (index, parameter) in params.iter().enumerate() {
-            let is_float = matches!(parameter.ty.name.as_str(), "Float" | "f64" | "double");
-            const native_type = native_numeric_type(parameter.ty.name.as_str()).expect("validated numeric parameter type");
+            let is_float = is_float_type_name(parameter.ty.name.as_str());
+            let native_type = native_numeric_type(parameter.ty.name.as_str()).expect("validated numeric parameter type");
             let llvm_type = native_type.llvm_value_type();
             let alignment = native_type.alignment();
             arguments.push(format!("{llvm_type} %arg{index}"));
