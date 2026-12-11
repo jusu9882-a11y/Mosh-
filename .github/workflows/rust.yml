@@ -1,6 +1,7 @@
 name: Rust compiler checks
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - "compiler/**"
