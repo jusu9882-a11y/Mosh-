@@ -1,4 +1,4 @@
-//! LLVM IR backend for the initial integer and conditional-control-flow subset.
+//! LLVM IR backend for the supported integer, Float, and conditional-control-flow subset.
 //!
 //! This deliberately rejects unsupported AST nodes instead of silently compiling
 //! them with different semantics. The interpreter remains the complete runtime.
@@ -914,6 +914,15 @@ return is_large
         assert!(ir.contains("call double @scale(double"));
         assert!(ir.contains("sitofp i64 3 to double"));
         assert!(ir.contains("ret double"));
+    }
+
+    #[test]
+    fn lowers_double_alias_through_shared_native_type_model() {
+        let ir = lower("function scale(value: double) -> double:\\n    return value * 2.0\\nreturn 0\\n").unwrap();
+        assert!(ir.contains("define double @scale(double %arg0)"));
+        assert!(ir.contains("alloca double, align 8"));
+        assert!(ir.contains("store double %arg0"));
+        assert!(ir.contains("fmul double"));
     }
 
     #[test]
