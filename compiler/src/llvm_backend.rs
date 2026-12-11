@@ -123,10 +123,14 @@ impl FunctionEmitter {
                     writeln!(self.body, "  {right_truth} = icmp ne i64 {right_value}, 0").unwrap();
                     let right_bool = self.temporary();
                     writeln!(self.body, "  {right_bool} = zext i1 {right_truth} to i64").unwrap();
+                    // The RHS may itself create blocks (for example, a guarded
+                    // division or a nested logical expression). Give its final
+                    // block a stable predecessor name for the phi node.
+                    writeln!(self.body, "logic_rhs_end{block}:").unwrap();
                     writeln!(self.body, "  br label %logic_end{block}").unwrap();
                     writeln!(self.body, "logic_end{block}:").unwrap();
                     let result = self.temporary();
-                    writeln!(self.body, "  {result} = phi i64 [ {short_value}, %{short_label} ], [ {right_bool}, %{rhs_label} ]").unwrap();
+                    writeln!(self.body, "  {result} = phi i64 [ {short_value}, %{short_label} ], [ {right_bool}, %logic_rhs_end{block} ]").unwrap();
                     return Ok(result);
                 }
                 let left = self.emit_expr(left)?;
