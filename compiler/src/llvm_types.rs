@@ -1,8 +1,8 @@
 //! Shared scalar type descriptions for the LLVM backend.
 //!
-//! This is the type-lowering foundation. The current code generator still emits
-//! only the integer subset; adding a type here does not by itself claim that
-//! expressions of that type are compilable.
+//! The current emitter lowers integer and floating-point scalars. Bool and
+//! String remain represented here for the next backend/runtime ABI stages;
+//! their presence in this enum does not imply that source-level lowering exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeType {
     Int,
