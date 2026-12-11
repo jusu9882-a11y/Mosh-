@@ -4,6 +4,7 @@
 //! them with different semantics. The interpreter remains the complete runtime.
 
 use crate::lexer::TokenKind;
+use crate::llvm_types::NativeType;
 use crate::parser::{Expr, Program, Stmt};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -20,6 +21,18 @@ impl std::fmt::Display for CodegenError {
 }
 
 impl std::error::Error for CodegenError {}
+
+/// Resolve source-level numeric types through the shared LLVM type model.
+fn native_numeric_type(name: &str) -> Option<NativeType> {
+    match NativeType::from_mosh_name(name) {
+        Some(kind @ (NativeType::Int | NativeType::Float)) => Some(kind),
+        _ => None,
+    }
+}
+
+fn is_float_type_name(name: &str) -> bool {
+    native_numeric_type(name) == Some(NativeType::Float)
+}
 
 #[derive(Clone, Debug)]
 struct FunctionSignature {
@@ -562,8 +575,8 @@ pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
     for statement in &program.statements {
         if let Stmt::Function { name, params, return_type, .. } = statement {
             let signature = FunctionSignature {
-                parameters: params.iter().map(|parameter| matches!(parameter.ty.name.as_str(), "Float" | "f64" | "double")).collect(),
-                returns_float: return_type.as_ref().is_some_and(|ty| matches!(ty.name.as_str(), "Float" | "f64" | "double")),
+                parameters: params.iter().map(|parameter| is_float_type_name(parameter.ty.name.as_str())).collect(),
+                returns_float: return_type.as_ref().is_some_and(|ty| is_float_type_name(ty.name.as_str())),
             };
             if function_signatures.insert(name.clone(), signature).is_some() {
                 return Err(CodegenError { message: format!("duplicate function '{name}'") });
@@ -573,12 +586,12 @@ pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
                 if !parameter_names.insert(parameter.name.as_str()) {
                     return Err(CodegenError { message: format!("duplicate parameter '{}' in function '{name}'", parameter.name) });
                 }
-                if !matches!(parameter.ty.name.as_str(), "Int" | "i64" | "Float" | "f64" | "double") {
+                if !native_numeric_type(parameter.ty.name.as_str()).is_some() {
                     return Err(CodegenError { message: format!("LLVM backend supports only Int/i64 and Float/f64 parameters; '{}' is unsupported", parameter.ty.name) });
                 }
             }
             if let Some(ty) = return_type {
-                if !matches!(ty.name.as_str(), "Int" | "i64" | "Float" | "f64" | "double") {
+                if !native_numeric_type(ty.name.as_str()).is_some() {
                     return Err(CodegenError { message: format!("LLVM backend supports only Int/i64 and Float/f64 return types; '{}' is unsupported", ty.name) });
                 }
             }
@@ -600,12 +613,14 @@ pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
         let mut arguments = Vec::with_capacity(params.len());
         for (index, parameter) in params.iter().enumerate() {
             let is_float = matches!(parameter.ty.name.as_str(), "Float" | "f64" | "double");
-            let llvm_type = if is_float { "double" } else { "i64" };
+            const native_type = native_numeric_type(parameter.ty.name.as_str()).expect("validated numeric parameter type");
+            let llvm_type = native_type.llvm_value_type();
+            let alignment = native_type.alignment();
             arguments.push(format!("{llvm_type} %arg{index}"));
             let slot = format!("%slot{}", function.next_slot);
             function.next_slot += 1;
-            writeln!(function.body, "  {slot} = alloca {llvm_type}, align 8").unwrap();
-            writeln!(function.body, "  store {llvm_type} %arg{index}, ptr {slot}, align 8").unwrap();
+            writeln!(function.body, "  {slot} = alloca {llvm_type}, align {alignment}").unwrap();
+            writeln!(function.body, "  store {llvm_type} %arg{index}, ptr {slot}, align {alignment}").unwrap();
             if is_float { function.float_variables.insert(parameter.name.clone(), slot); }
             else { function.variables.insert(parameter.name.clone(), slot); }
         }
