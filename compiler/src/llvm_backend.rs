@@ -315,7 +315,13 @@ pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
             if function_signatures.insert(name.clone(), params.len()).is_some() {
                 return Err(CodegenError { message: format!("duplicate function '{name}'") });
             }
+            let mut parameter_names = std::collections::HashSet::new();
             for parameter in params {
+                if !parameter_names.insert(parameter.name.as_str()) {
+                    return Err(CodegenError {
+                        message: format!("duplicate parameter '{}' in function '{name}'", parameter.name),
+                    });
+                }
                 if !matches!(parameter.ty.name.as_str(), "Int" | "i64") {
                     return Err(CodegenError {
                         message: format!("LLVM backend supports only Int/i64 parameters; '{}' is unsupported", parameter.ty.name),
@@ -491,6 +497,12 @@ mod tests {
         assert!(ir.contains("define i64 @answer()"));
         assert!(ir.contains("call i64 @answer()"));
         assert!(ir.contains("call i64 @twice(i64"));
+    }
+
+    #[test]
+    fn rejects_duplicate_function_parameters() {
+        let error = lower("function bad(value: Int, value: Int) -> Int:\\n    return value\\n").unwrap_err();
+        assert!(error.message.contains("duplicate parameter 'value'"));
     }
 
     #[test]
