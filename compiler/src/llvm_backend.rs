@@ -124,8 +124,10 @@ impl FunctionEmitter {
                     let right_bool = self.temporary();
                     writeln!(self.body, "  {right_bool} = zext i1 {right_truth} to i64").unwrap();
                     // The RHS may itself create blocks (for example, a guarded
-                    // division or a nested logical expression). Give its final
-                    // block a stable predecessor name for the phi node.
+                    // division or a nested logical expression). Terminate its
+                    // final block explicitly before introducing the stable phi
+                    // predecessor block.
+                    writeln!(self.body, "  br label %logic_rhs_end{block}").unwrap();
                     writeln!(self.body, "logic_rhs_end{block}:").unwrap();
                     writeln!(self.body, "  br label %logic_end{block}").unwrap();
                     writeln!(self.body, "logic_end{block}:").unwrap();
