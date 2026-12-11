@@ -128,7 +128,7 @@ pub unsafe extern "C" fn mosh_string_equal(
         return 0;
     }
     // SAFETY: the caller guarantees non-null inputs point to live strings.
-    i32::from(unsafe { (&*left).as_str() == (&*right).as_str() })
+    if unsafe { (&*left).as_str() == (&*right).as_str() } { 1 } else { 0 }
 }
 
 /// Destroy one initialized runtime string.
