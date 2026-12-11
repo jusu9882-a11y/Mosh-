@@ -60,8 +60,14 @@ backend. The runtime cdylib now exposes C-callable owned-string helpers
 `mosh_string_len`, and `mosh_string_drop`). These helpers copy validated UTF-8
 into runtime-owned storage and require the same runtime to destroy it. They are
 ABI building blocks only: the LLVM emitter does not yet generate calls to them,
-and `.mosh` String values are still not natively executable. Use the
-interpreter for programs requiring unsupported features.
+and `.mosh` String values are still not natively executable. The matching C
+header is `compiler/include/mosh_string.h`; it defines the `MoshString` layout
+and declarations for all five helpers. C callers must initialize output storage
+through `mosh_string_new`/`mosh_string_clone`, must not free or modify the
+payload fields directly, and must call `mosh_string_drop` exactly once for each
+successfully initialized value. A borrowed data pointer remains valid only
+while its owning string is alive. Use the interpreter for programs requiring
+unsupported features.
 
 ## Platform notes
 
