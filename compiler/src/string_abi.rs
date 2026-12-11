@@ -158,4 +158,4 @@ mod tests {
         // SAFETY: output contains a live value with unique ownership.
         unsafe { mosh_string_drop(output.as_mut_ptr()) };
     }
-}}
+}
