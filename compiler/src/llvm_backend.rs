@@ -95,6 +95,40 @@ impl FunctionEmitter {
                 Ok(result)
             }
             Expr::Binary { left, operator, right, .. } => {
+                if matches!(operator, TokenKind::Ampersand | TokenKind::Pipe) {
+                    // Mosh's '&' and '|' operators are short-circuit logical
+                    // operators in the interpreter. Keep the RHS in its own
+                    // block so calls and other side effects are not evaluated
+                    // when the left operand determines the result.
+                    let left_value = self.emit_expr(left)?;
+                    let left_truth = self.temporary();
+                    writeln!(self.body, "  {left_truth} = icmp ne i64 {left_value}, 0").unwrap();
+                    let block = self.next_block;
+                    self.next_block += 1;
+                    let (rhs_label, short_label, short_value) = if *operator == TokenKind::Ampersand {
+                        (format!("logic_rhs{block}"), format!("logic_short{block}"), 0)
+                    } else {
+                        (format!("logic_rhs{block}"), format!("logic_short{block}"), 1)
+                    };
+                    if *operator == TokenKind::Ampersand {
+                        writeln!(self.body, "  br i1 {left_truth}, label %{rhs_label}, label %{short_label}").unwrap();
+                    } else {
+                        writeln!(self.body, "  br i1 {left_truth}, label %{short_label}, label %{rhs_label}").unwrap();
+                    }
+                    writeln!(self.body, "{short_label}:").unwrap();
+                    writeln!(self.body, "  br label %logic_end{block}").unwrap();
+                    writeln!(self.body, "{rhs_label}:").unwrap();
+                    let right_value = self.emit_expr(right)?;
+                    let right_truth = self.temporary();
+                    writeln!(self.body, "  {right_truth} = icmp ne i64 {right_value}, 0").unwrap();
+                    let right_bool = self.temporary();
+                    writeln!(self.body, "  {right_bool} = zext i1 {right_truth} to i64").unwrap();
+                    writeln!(self.body, "  br label %logic_end{block}").unwrap();
+                    writeln!(self.body, "logic_end{block}:").unwrap();
+                    let result = self.temporary();
+                    writeln!(self.body, "  {result} = phi i64 [ {short_value}, %{short_label} ], [ {right_bool}, %{rhs_label} ]").unwrap();
+                    return Ok(result);
+                }
                 let left = self.emit_expr(left)?;
                 let right = self.emit_expr(right)?;
                 let comparison = match operator {
@@ -454,6 +488,21 @@ mod tests {
         assert!(ir.contains("icmp eq i64 0, 0"));
         assert!(ir.contains("icmp eq i64 1, 0"));
         assert_eq!(ir.matches("zext i1").count(), 3);
+    }
+
+    #[test]
+    fn lowers_short_circuit_logical_and_and_or() {
+        let and_ir = lower("let result = 0 & (1 / 0)\\nreturn result\\n").unwrap();
+        assert!(and_ir.contains("br i1"));
+        assert!(and_ir.contains("logic_rhs0:"));
+        assert!(and_ir.contains("logic_short0:"));
+        assert!(and_ir.contains("phi i64 [ 0, %logic_short0 ]"));
+        // The potentially trapping RHS must be emitted only in the RHS block.
+        assert!(and_ir.contains("call void @llvm.trap()"));
+
+        let or_ir = lower("let result = 1 | (1 / 0)\\nreturn result\\n").unwrap();
+        assert!(or_ir.contains("phi i64 [ 1, %logic_short0 ]"));
+        assert!(or_ir.contains("logic_end0:"));
     }
 
     #[test]
