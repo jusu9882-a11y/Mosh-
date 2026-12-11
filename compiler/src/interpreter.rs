@@ -1,6 +1,6 @@
 use crate::ai::{AiBackend, AiError, AiGenerationRequest, AiRegistry};
 use crate::device::{DeviceRegistry, PermissionState};
-use crate::device_stream::{LumaFrame, SensorReading};
+use crate::device_stream::{BoundedQueue, LumaFrame, QueueRead, SensorReading};
 use std::sync::{Arc, Mutex};
 use crate::lexer::{Span, TokenKind};
 use crate::parser::{Expr, Program, Stmt};
@@ -275,6 +275,7 @@ pub struct Interpreter {
     ai_registry: AiRegistry,
     camera_frame: Arc<Mutex<Option<LumaFrame>>>,
     sensor_event: Arc<Mutex<Option<SensorReading>>>,
+    sensor_queue: Arc<BoundedQueue<SensorReading>>,
     /// Filesystem capability root used by std.files; paths are always relative to this directory.
     fs_root: PathBuf,
 }
@@ -354,6 +355,7 @@ impl Interpreter {
             ai_registry: AiRegistry::unsupported(),
             camera_frame: Arc::new(Mutex::new(None)),
             sensor_event: Arc::new(Mutex::new(None)),
+            sensor_queue: Arc::new(BoundedQueue::new(64).expect("nonzero sensor queue capacity")),
             fs_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }
@@ -381,8 +383,12 @@ impl Interpreter {
         interpreter
     }
 
-    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>, sensor_event: Arc<Mutex<Option<SensorReading>>>, fs_root: PathBuf) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame, sensor_event, fs_root }
+    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>, sensor_event: Arc<Mutex<Option<SensorReading>>>, sensor_queue: Arc<BoundedQueue<SensorReading>>, fs_root: PathBuf) -> Self {
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame, sensor_event, sensor_queue, fs_root }
+    }
+
+    pub fn set_sensor_queue(&mut self, queue: Arc<BoundedQueue<SensorReading>>) {
+        self.sensor_queue = queue;
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
@@ -451,7 +457,7 @@ impl Interpreter {
             &format!("{}: {error}", canonical.display()), span))?;
         self.import_stack.borrow_mut().push(canonical.clone());
         let module = Rc::new(RefCell::new(Interpreter::with_module_state(
-            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.ai_registry.clone(), self.camera_frame.clone(), self.sensor_event.clone(), self.fs_root.clone())));
+            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.ai_registry.clone(), self.camera_frame.clone(), self.sensor_event.clone(), self.sensor_queue.clone(), self.fs_root.clone())));
         let execution = module.borrow_mut().execute(&program);
         self.import_stack.borrow_mut().pop();
         execution.map_err(|error| self.error(
@@ -1117,6 +1123,26 @@ impl Interpreter {
                 components.push(Value::Dict(Rc::new(RefCell::new(fields))));
             }
             return Ok(Value::List(Rc::new(RefCell::new(components))));
+        }
+        if module == "sensors" && method == "next" {
+            if args.len() != 1 {
+                return Err(self.error("device.sensors.next(timeout_ms) expects exactly one integer argument", span));
+            }
+            let timeout_ms = match &args[0] {
+                Value::Integer(value) if *value >= 0 => *value as u64,
+                Value::Integer(_) => return Err(self.error("sensor timeout cannot be negative", span)),
+                _ => return Err(self.error("sensor timeout must be an integer", span)),
+            };
+            let event = match self.sensor_queue.pop_timeout(Duration::from_millis(timeout_ms)) {
+                QueueRead::Item(event) => event,
+                QueueRead::Timeout | QueueRead::Closed => return Ok(Value::Nil),
+            };
+            let mut fields = HashMap::new();
+            fields.insert("type".into(), Value::Integer(event.sensor_type as i64));
+            fields.insert("timestamp_ns".into(), Value::Integer(i64::try_from(event.timestamp_ns).map_err(|_| self.error("sensor timestamp exceeds Mosh integer range", span))?));
+            fields.insert("accuracy".into(), Value::Integer(event.accuracy as i64));
+            fields.insert("values".into(), Value::List(Rc::new(RefCell::new(event.values.into_iter().map(|value| Value::Float(value as f64)).collect()))));
+            return Ok(Value::Dict(Rc::new(RefCell::new(fields))));
         }
         if module == "sensors" && method == "latest" {
             if !args.is_empty() { return Err(self.error("device.sensors.latest() expects no arguments", span)); }
