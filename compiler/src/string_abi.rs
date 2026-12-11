@@ -122,25 +122,25 @@ mod tests {
             mosh_string_new(source.as_ptr(), source.len(), original.as_mut_ptr())
         };
         assert_eq!(status, 0);
-        // SAFETY: successful constructor initialized original.
-        let mut original = unsafe { original.assume_init() };
-        assert_eq!(unsafe { mosh_string_len(&original) }, source.len());
+        // Keep ownership in MaybeUninit so the explicit C ABI drop is the
+        // only destructor invocation in this test.
+        assert_eq!(unsafe { mosh_string_len(original.as_ptr()) }, source.len());
         let bytes = unsafe {
-            std::slice::from_raw_parts(mosh_string_data(&original), source.len())
+            std::slice::from_raw_parts(mosh_string_data(original.as_ptr()), source.len())
         };
         assert_eq!(bytes, source.as_bytes());
 
         let mut cloned = std::mem::MaybeUninit::<RuntimeString>::uninit();
         // SAFETY: original is live and cloned is uninitialized output storage.
-        assert_eq!(unsafe { mosh_string_clone(&original, cloned.as_mut_ptr()) }, 0);
-        // SAFETY: successful clone initialized cloned.
-        let mut cloned = unsafe { cloned.assume_init() };
-        assert_eq!(cloned.as_str(), source);
+        assert_eq!(unsafe { mosh_string_clone(original.as_ptr(), cloned.as_mut_ptr()) }, 0);
+        // SAFETY: successful clone initialized cloned; it remains owned by the
+        // ABI test until explicitly destroyed below.
+        assert_eq!(unsafe { (&*cloned.as_ptr()).as_str() }, source);
 
-        // SAFETY: both values are live and uniquely owned here.
+        // SAFETY: both output slots contain live values with unique ownership.
         unsafe {
-            mosh_string_drop(&mut original);
-            mosh_string_drop(&mut cloned);
+            mosh_string_drop(original.as_mut_ptr());
+            mosh_string_drop(cloned.as_mut_ptr());
         }
     }
 
@@ -153,10 +153,9 @@ mod tests {
         // SAFETY: null is allowed only for a zero-length input; output is uninitialized.
         assert_eq!(unsafe { mosh_string_new(ptr::null(), 1, output.as_mut_ptr()) }, 1);
         assert_eq!(unsafe { mosh_string_new(ptr::null(), 0, output.as_mut_ptr()) }, 0);
-        // SAFETY: the preceding successful call initialized output.
-        let mut empty = unsafe { output.assume_init() };
-        assert_eq!(empty.as_str(), "");
-        // SAFETY: empty is live and uniquely owned.
-        unsafe { mosh_string_drop(&mut empty) };
+        // SAFETY: successful construction initialized output.
+        assert_eq!(unsafe { (&*output.as_ptr()).as_str() }, "");
+        // SAFETY: output contains a live value with unique ownership.
+        unsafe { mosh_string_drop(output.as_mut_ptr()) };
     }
-}
+}}
