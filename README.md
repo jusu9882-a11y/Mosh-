@@ -1,19 +1,19 @@
 # MOSH
 
-**Mosh is a general-purpose interpreted programming language implemented in Rust.**
+**Mosh is a general-purpose programming language implemented in Rust.** Its primary execution path is a tree-walk interpreter; an experimental LLVM native backend is also available for a deliberately limited language subset.
 
-Mosh source files use the `.mosh` extension. The `@` character starts a comment. Mosh currently executes programs directly with a tree-walk interpreter; native compilation is not part of the current product.
+Mosh source files use the `.mosh` extension. The `@` character starts a comment.
 
 ## Language direction
 
-- **Execution model:** interpreter only
+- **Execution model:** interpreter-first, with an experimental LLVM native backend
 - **Implementation language:** Rust
 - **Source files:** `.mosh`
 - **Comments:** `@`
 - **Runtime values:** integers, floats, strings, booleans, nil, mutable lists, string-keyed dictionaries, and immutable tuples
 - **Current priority:** a complete, dependable interpreter, useful standard library, module system, REPL, diagnostics, and tests
 
-There is no LLVM backend, bytecode VM, native executable output, or compiler command in the current Mosh release direction. Existing lexer, parser, semantic-analysis, and type-checking code is used to support interpretation and diagnostics; it must not be described as native compilation.
+The LLVM backend is not yet a complete implementation of the Mosh language. It currently lowers a restricted integer-oriented subset; unsupported syntax and types are rejected rather than silently approximated. There is no bytecode VM. Use the interpreter for the full currently implemented language.
 
 ## Reference parameter contracts
 
@@ -210,6 +210,17 @@ cargo build --release --lib
 ~~~
 
 See 'docs/HOST_INTEGRATION.md' for the ownership rules and ABI contract.
+
+## Experimental LLVM native backend
+
+The CLI exposes two experimental native compilation commands:
+
+- `mosh compile-ir file.mosh [output.ll]` writes LLVM IR.
+- `mosh compile file.mosh [output]` invokes `clang` to produce a native executable; Clang must be installed and available on `PATH`.
+
+The current backend supports integer locals and assignments, integer arithmetic, comparisons and boolean conditions, `if/else`, `while`, statically unrolled `for` loops over literal lists/tuples, and user-defined integer functions with integer parameters and return values. Division by zero and signed `i64` division/remainder overflow trap rather than executing an LLVM poison operation.
+
+Important limitations: this is not yet full-language native compilation. Float/string/collection runtime semantics, dynamic iteration, general runtime calls, complete type lowering, and many interpreter features are not implemented in the LLVM backend. The native backend is currently a host-target Clang path; Android's sensor demo verifies the Android host library/JNI integration, not native LLVM code generation on Android. Continue using `mosh run` for general Mosh programs.
 
 ## CLI
 
