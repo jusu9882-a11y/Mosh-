@@ -587,7 +587,7 @@ pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
                     return Err(CodegenError { message: format!("duplicate parameter '{}' in function '{name}'", parameter.name) });
                 }
                 if !native_numeric_type(parameter.ty.name.as_str()).is_some() {
-                    return Err(CodegenError { message: format!("LLVM backend supports only Int/i64 and Float/f64 parameters; '{}' is unsupported", parameter.ty.name) });
+                    return Err(CodegenError { message: format!("LLVM backend supports only Int/i64 and Float/f64/double parameters; '{}' is unsupported", parameter.ty.name) });
                 }
             }
             if let Some(ty) = return_type {
@@ -938,7 +938,7 @@ return is_large
     #[test]
     fn rejects_unsupported_function_types_and_bad_call_arity() {
         let type_error = lower("function bad(value: String) -> Int:\n    return 0\n").unwrap_err();
-        assert!(type_error.message.contains("Int/i64 and Float/f64 parameters"));
+        assert!(type_error.message.contains("Int/i64 and Float/f64/double parameters"));
         let arity_error = lower("function one(value: Int) -> Int:\n    return value\nreturn one()\n").unwrap_err();
         assert!(arity_error.message.contains("expects 1 arguments, got 0"));
     }
