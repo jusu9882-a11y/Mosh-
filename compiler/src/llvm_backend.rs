@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn lowers_logical_not_as_zero_test() {
-        let ir = lower("let enabled = !false\\nlet disabled = !true\\nif !false:\\n    return enabled\\nreturn disabled\\n").unwrap();
+        let ir = lower("let enabled = !false\nlet disabled = !true\nif !false:\n    return enabled\nreturn disabled\n").unwrap();
         assert!(ir.contains("icmp eq i64 0, 0"));
         assert!(ir.contains("icmp eq i64 1, 0"));
         assert_eq!(ir.matches("zext i1").count(), 2);
