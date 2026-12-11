@@ -1,6 +1,7 @@
-# Initial LLVM backend
+# Experimental LLVM backend
 
-Mosh now has an experimental LLVM textual-IR backend exposed by the `mosh` CLI.
+Mosh includes an experimental LLVM textual-IR backend exposed by the `mosh`
+CLI. The interpreter remains the complete execution path for the language.
 
 ## Commands
 
@@ -11,34 +12,57 @@ mosh compile program.mosh
 mosh compile program.mosh build/program
 ```
 
-`compile-ir` writes LLVM IR and does not require Clang. `compile` invokes
+`compile-ir` writes LLVM IR without requiring Clang. `compile` invokes
 `clang` from `PATH` to produce a native executable. The generated IR uses
-opaque pointers and therefore targets LLVM 15 or newer.
+opaque pointers and targets LLVM 15 or newer.
 
-## Current lowering boundary
+## Supported lowering
 
-The first backend slice supports straight-line top-level programs containing:
+The current backend is a deliberately restricted subset, not a full compiler
+for Mosh. It supports:
 
-- initialized integer locals;
-- assignments to existing integer locals;
-- integer literals and local reads;
-- unary minus;
-- integer `+`, `-`, `*`, `/`, and `%`;
-- expression statements and an optional final return.
+- Integer (`Int`/`i64`) and floating-point (`Float`/`f64`/`double`)
+  scalar locals, parameters, and function return values.
+- Integer literals, local reads, unary minus, addition, subtraction,
+  multiplication, signed division, and remainder.
+- Floating-point literals, local reads, unary minus, addition, subtraction,
+  multiplication, and division.
+- Integer and floating-point comparisons.
+- Short-circuit logical `&` and `|` expressions.
+- Named user-defined numeric functions, calls, argument-count checks, and
+  numeric type mismatch checks.
+- `if`/`else`, `while`, and `for` loops over literal lists and tuples.
+  Literal collection loops are statically unrolled by the backend.
+- Explicit checks that trap on integer division/remainder by zero and on the
+  signed minimum-integer divided or remaindered by negative one overflow case.
 
-The backend emits an LLVM `i32 @main()` entry point and stores local values in
-stack slots. Semantic and static type checks run before lowering.
+Top-level executable statements are emitted into an `i32 @main()` entry point.
+User-defined functions use `i64` or LLVM `double` return values. Locals are
+stored in stack slots. Existing semantic and static type checks run before
+lowering, and unsupported constructs are rejected with a code-generation error
+rather than silently approximated.
 
-Control flow, user-defined function lowering/calls, strings, floats, collections,
-imports, device APIs, and unsafe-memory operations are not yet lowered. They
-return a code-generation error instead of producing misleading or incorrect
-native code. The interpreter remains the complete execution path for the
-language features it supports.
+## Not yet lowered
+
+The following are not supported by the LLVM backend yet:
+
+- Source-level `Bool` and `String` function signatures or typed local storage.
+- String literals and string runtime/ownership ABI.
+- Dynamic lists, tuples, dictionaries, indexing, and collection mutation.
+- Dynamic iteration, general-purpose runtime iteration, and imports.
+- Device APIs, Android host calls, and hardware access.
+- Unsafe pointers, manual allocation, custom allocators, and C interop from
+  Mosh source declarations.
+
+The Rust runtime and interpreter support more language features than this
+backend. Use the interpreter for programs requiring unsupported features.
 
 ## Platform notes
 
-The IR emitter itself is pure Rust and platform-independent. Native executable
-generation depends on a compatible Clang/LLVM installation on the host. The
-Windows, Linux, and Android CI jobs continue to validate the existing runtime
-and native ABI; they do not imply that every platform has a packaged Mosh
-native compiler yet.
+The IR emitter is written in pure Rust and is platform-independent. Native
+executable generation requires a compatible Clang/LLVM toolchain on the host.
+CI currently verifies Rust tests and C/C++ ABI consumers on Linux and Windows,
+builds native integer/Float examples with Clang on Linux, and cross-compiles
+the Android runtime plus an installable sensor demo APK. These checks do not
+mean that the restricted LLVM backend or the Android sensor demo has been
+physically tested on every target device.
