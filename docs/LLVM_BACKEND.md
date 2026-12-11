@@ -55,7 +55,10 @@ The following are not supported by the LLVM backend yet:
   Mosh source declarations.
 
 The Rust runtime and interpreter support more language features than this
-backend. The runtime cdylib now exposes C-callable owned-string helpers
+backend. Cargo builds the runtime as an `rlib`, a shared C ABI library (`cdylib`),
+and a static archive (`staticlib`). The static archive is groundwork for
+linking runtime calls into native executables; the LLVM compiler does not yet
+link it automatically. The runtime cdylib now exposes C-callable owned-string helpers
 (`mosh_string_new`, `mosh_string_clone`, `mosh_string_concat`,
 `mosh_string_equal`, `mosh_string_data`, `mosh_string_len`, and
 `mosh_string_drop`). These helpers copy validated UTF-8
