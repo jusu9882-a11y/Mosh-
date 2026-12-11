@@ -501,7 +501,7 @@ mod tests {
     fn runtime_list_handles_empty_storage() {
         let values = RuntimeList::<u64>::new();
         assert!(values.is_empty());
-        assert_eq!(values.as_slice(), &[]);
+        assert!(values.as_slice().is_empty());
     }
 
     #[test]
