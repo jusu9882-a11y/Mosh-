@@ -24,6 +24,22 @@ int main(void) {
     assert(mosh_string_clone(&original, &cloned) == 0);
     assert(mosh_string_len(&cloned) == sizeof(utf8));
     assert(memcmp(mosh_string_data(&cloned), utf8, sizeof(utf8)) == 0);
+
+    const uint8_t suffix[] = {' ', 0xF0, 0x9F, 0xA6, 0x80};
+    MoshString suffix_string;
+    MoshString joined;
+    assert(mosh_string_new(suffix, sizeof(suffix), &suffix_string) == 0);
+    assert(mosh_string_concat(&original, &suffix_string, &joined) == 0);
+    const uint8_t expected_joined[] = {
+        'M', 'o', 's', 'h', ' ', ' ', 0xF0, 0x9F, 0xA6, 0x80
+    };
+    assert(mosh_string_len(&joined) == sizeof(expected_joined));
+    assert(memcmp(mosh_string_data(&joined), expected_joined, sizeof(expected_joined)) == 0);
+    assert(mosh_string_equal(&original, &cloned) == 1);
+    assert(mosh_string_equal(&original, &suffix_string) == 0);
+    assert(mosh_string_equal(NULL, &suffix_string) == 0);
+    mosh_string_drop(&joined);
+    mosh_string_drop(&suffix_string);
     mosh_string_drop(&original);
     mosh_string_drop(&cloned);
 
