@@ -253,9 +253,121 @@ impl Drop for Allocation {
     }
 }
 
+/// Owned UTF-8 string storage with a stable C-compatible header.
+///
+/// The payload is owned by this value. Its fields are private so safe callers
+/// cannot violate allocation or UTF-8 invariants. The header is repr(C).
+#[repr(C)]
+pub struct RuntimeString {
+    data: *mut u8,
+    len: usize,
+    capacity: usize,
+}
+
+impl RuntimeString {
+    /// Copy a UTF-8 string into runtime-owned storage.
+    pub fn new(value: &str) -> Self {
+        let mut bytes = value.as_bytes().to_vec();
+        let result = Self {
+            data: bytes.as_mut_ptr(),
+            len: bytes.len(),
+            capacity: bytes.capacity(),
+        };
+        std::mem::forget(bytes);
+        result
+    }
+
+    /// Borrow the string as UTF-8.
+    pub fn as_str(&self) -> &str {
+        // SAFETY: constructors guarantee valid UTF-8 for the owned bytes.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.data, self.len)) }
+    }
+
+    pub fn as_ptr(&self) -> *const u8 { self.data.cast_const() }
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+
+    /// Transfer ownership of the allocation to an ABI caller.
+    pub fn into_raw_parts(self) -> (*mut u8, usize, usize) {
+        let this = std::mem::ManuallyDrop::new(self);
+        (this.data, this.len, this.capacity)
+    }
+
+    /// Reconstruct an owned string from a previously transferred allocation.
+    ///
+    /// # Safety
+    /// The parts must be the exact parts of a live Rust Vec<u8>, capacity must
+    /// be at least len, bytes must be valid UTF-8, and ownership transfers once.
+    pub unsafe fn from_raw_parts(
+        data: *mut u8,
+        len: usize,
+        capacity: usize,
+    ) -> Result<Self, std::str::Utf8Error> {
+        // SAFETY: allocation validity and ownership are the caller's contract.
+        let bytes = unsafe { Vec::from_raw_parts(data, len, capacity) };
+        std::str::from_utf8(&bytes)?;
+        let mut bytes = std::mem::ManuallyDrop::new(bytes);
+        Ok(Self { data: bytes.as_mut_ptr(), len: bytes.len(), capacity: bytes.capacity() })
+    }
+}
+
+impl Clone for RuntimeString {
+    fn clone(&self) -> Self { Self::new(self.as_str()) }
+}
+impl std::fmt::Debug for RuntimeString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RuntimeString").field(&self.as_str()).finish()
+    }
+}
+impl PartialEq for RuntimeString {
+    fn eq(&self, other: &Self) -> bool { self.as_str() == other.as_str() }
+}
+impl Eq for RuntimeString {}
+impl Drop for RuntimeString {
+    fn drop(&mut self) {
+        // SAFETY: this value uniquely owns the Vec allocation captured at construction.
+        unsafe { drop(Vec::from_raw_parts(self.data, self.len, self.capacity)); }
+    }
+}
+impl From<&str> for RuntimeString {
+    fn from(value: &str) -> Self { Self::new(value) }
+}
+impl std::fmt::Display for RuntimeString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_string_owns_utf8_and_clones_independently() {
+        let original = RuntimeString::new("Mosh 🦀");
+        let cloned = original.clone();
+        assert_eq!(original.as_str(), "Mosh 🦀");
+        assert_eq!(cloned.as_str(), "Mosh 🦀");
+        assert_eq!(original, cloned);
+        assert_eq!(original.len(), "Mosh 🦀".len());
+        assert!(!original.is_empty());
+    }
+
+    #[test]
+    fn runtime_string_round_trips_ownership_through_raw_abi_parts() {
+        let value = RuntimeString::new("native runtime");
+        let (data, len, capacity) = value.into_raw_parts();
+        // SAFETY: these exact parts were just transferred from RuntimeString.
+        let restored = unsafe { RuntimeString::from_raw_parts(data, len, capacity) }.unwrap();
+        assert_eq!(restored.as_str(), "native runtime");
+    }
+
+    #[test]
+    fn runtime_string_supports_empty_values() {
+        let value = RuntimeString::new("");
+        assert!(value.is_empty());
+        assert_eq!(value.as_str(), "");
+    }
 
     #[test]
     fn allocation_failure_is_reported_without_constructing_invalid_memory() {
