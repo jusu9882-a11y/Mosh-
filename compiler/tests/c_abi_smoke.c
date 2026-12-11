@@ -1,4 +1,5 @@
 #include "mosh.h"
+#include "mosh_string.h"
 
 #include <assert.h>
 #include <math.h>
@@ -14,11 +15,31 @@ int main(void) {
     assert(version[0] != '\0');
     mosh_string_free(version);
 
+    const uint8_t utf8[] = { 'M', 'o', 's', 'h', ' ', 0xF0, 0x9F, 0xA6, 0x80 };
+    MoshString original;
+    MoshString cloned;
+    assert(mosh_string_new(utf8, sizeof(utf8), &original) == 0);
+    assert(mosh_string_len(&original) == sizeof(utf8));
+    assert(memcmp(mosh_string_data(&original), utf8, sizeof(utf8)) == 0);
+    assert(mosh_string_clone(&original, &cloned) == 0);
+    assert(mosh_string_len(&cloned) == sizeof(utf8));
+    assert(memcmp(mosh_string_data(&cloned), utf8, sizeof(utf8)) == 0);
+    mosh_string_drop(&original);
+    mosh_string_drop(&cloned);
+
+    const uint8_t invalid_utf8[] = { 0xFF };
+    MoshString invalid_output;
+    assert(mosh_string_new(invalid_utf8, sizeof(invalid_utf8), &invalid_output) == 2);
+    MoshString empty;
+    assert(mosh_string_new(NULL, 0, &empty) == 0);
+    assert(mosh_string_len(&empty) == 0);
+    mosh_string_drop(&empty);
+
     const char source[] = "let answer = 40 + 2\nanswer\n";
     char *result = mosh_runtime_eval(runtime, source);
     assert(result != NULL);
-    assert(strstr(result, "\"ok\":true") != NULL);
-    assert(strstr(result, "\"value\":\"42\"") != NULL);
+    assert(strstr(result, "\\"ok\\":true") != NULL);
+    assert(strstr(result, "\\"value\\":\\"42\\"") != NULL);
     mosh_string_free(result);
 
     result = mosh_runtime_eval(runtime, NULL);
@@ -36,7 +57,7 @@ int main(void) {
     ));
     result = mosh_runtime_eval(runtime, "device.sensors.latest()");
     assert(result != NULL);
-    assert(strstr(result, "\"ok\":true") != NULL);
+    assert(strstr(result, "\\"ok\\":true") != NULL);
     assert(strstr(result, "9.81") != NULL);
     mosh_string_free(result);
 
