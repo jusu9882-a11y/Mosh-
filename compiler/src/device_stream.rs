@@ -118,6 +118,7 @@ pub enum QueueRead<T> {
     Closed,
 }
 
+#[derive(Debug)]
 struct QueueState<T> {
     items: VecDeque<T>,
     closed: bool,
@@ -126,6 +127,7 @@ struct QueueState<T> {
 
 /// A multi-producer, multi-consumer queue with a strict item-count bound.
 /// On overflow the oldest item is discarded, keeping real-time streams current.
+#[derive(Debug)]
 pub struct BoundedQueue<T> {
     capacity: usize,
     state: Mutex<QueueState<T>>,
