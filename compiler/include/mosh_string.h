@@ -13,8 +13,8 @@ extern "C" {
  *
  * The data allocation is owned by the value and MUST only be released with
  * mosh_string_drop. Do not free data directly or modify the fields.
- * Initialize an uninitialized MoshString with mosh_string_new or
- * mosh_string_clone. Each initialized value must be dropped exactly once.
+ * Initialize an uninitialized MoshString with mosh_string_new,
+ * mosh_string_clone, or mosh_string_concat (which requires two live inputs). Each initialized value must be dropped exactly once.
  */
 typedef struct MoshString {
     uint8_t *data;
