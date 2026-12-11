@@ -2834,7 +2834,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mixed_source_extern_c_declaration_registers_and_calls_real_library_symbol() {
-        let source = "extern \"C\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\\nnative_cos(0.0)\\n";
+        let source = "extern \"C\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\nnative_cos(0.0)\n";
         let tokens = tokenize(source).expect("mixed source should tokenize");
         let parsed = crate::parser::parse_with_extern_c(&tokens).expect("mixed source should parse");
         assert_eq!(parsed.declarations.len(), 1);
