@@ -17,7 +17,7 @@ impl NativeType {
         match name {
             "Int" | "i64" => Some(Self::Int),
             "Bool" | "bool" => Some(Self::Bool),
-            "Float" | "f64" => Some(Self::Float),
+            "Float" | "f64" | "double" => Some(Self::Float),
             "String" | "str" => Some(Self::String),
             _ => None,
         }
