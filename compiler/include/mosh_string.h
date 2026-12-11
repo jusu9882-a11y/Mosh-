@@ -33,6 +33,14 @@ int32_t mosh_string_new(const uint8_t *data, size_t len, MoshString *out);
  */
 int32_t mosh_string_clone(const MoshString *source, MoshString *out);
 
+/* Concatenate two live strings into uninitialized out storage.
+ * Returns 0 on success, 1 for invalid pointers/aliasing, or 3 on size overflow.
+ */
+int32_t mosh_string_concat(const MoshString *left, const MoshString *right, MoshString *out);
+
+/* Compare UTF-8 contents: returns 1 if equal, otherwise 0. NULL is not equal. */
+int32_t mosh_string_equal(const MoshString *left, const MoshString *right);
+
 /* Destroy one initialized value. NULL is accepted as a no-op. */
 void mosh_string_drop(MoshString *value);
 
