@@ -246,6 +246,29 @@ impl FunctionEmitter {
 
     fn emit_condition(&mut self, expr: &Expr) -> Result<String, CodegenError> {
         if let Expr::Binary { left, operator, right, .. } = expr {
+            let float_comparison = matches!(
+                operator,
+                TokenKind::Equal | TokenKind::NotEqual | TokenKind::Less
+                    | TokenKind::LessEqual | TokenKind::Greater | TokenKind::GreaterEqual
+            ) && (self.is_float_expr(left) || self.is_float_expr(right));
+            if float_comparison {
+                let predicate = match operator {
+                    // Ordered comparisons match ordinary IEEE comparison behavior;
+                    // not-equal is unordered-or-not-equal so NaN != x is true.
+                    TokenKind::Equal => "oeq",
+                    TokenKind::NotEqual => "une",
+                    TokenKind::Less => "olt",
+                    TokenKind::LessEqual => "ole",
+                    TokenKind::Greater => "ogt",
+                    TokenKind::GreaterEqual => "oge",
+                    _ => unreachable!(),
+                };
+                let lhs = self.emit_float_expr(left)?;
+                let rhs = self.emit_float_expr(right)?;
+                let result = self.temporary();
+                writeln!(self.body, "  {result} = fcmp {predicate} double {lhs}, {rhs}").unwrap();
+                return Ok(result);
+            }
             let predicate = match operator {
                 TokenKind::Equal => "eq",
                 TokenKind::NotEqual => "ne",
@@ -576,6 +599,48 @@ count = 1.5
     return 2.5
 "#).unwrap_err();
         assert!(function_return.message.contains("Float return values are not implemented"));
+    }
+
+    #[test]
+    fn lowers_float_comparisons_in_control_flow_conditions() {
+        let ir = lower(r#"let temperature = 36.5
+if temperature > 37.0:
+    return 1
+else:
+    return 0
+"#).unwrap();
+        assert!(ir.contains("fcmp ogt double"));
+        assert!(ir.contains("br i1"));
+
+        let mixed = lower(r#"let temperature = 36.5
+if temperature >= 36:
+    return 1
+return 0
+"#).unwrap();
+        assert!(mixed.contains("sitofp i64 36 to double"));
+        assert!(mixed.contains("fcmp oge double"));
+    }
+
+    #[test]
+    fn lowers_all_float_comparison_predicates() {
+        let ir = lower(r#"let value = 1.25
+if value == 1.25:
+    let a = 1
+if value != 2.0:
+    let b = 1
+if value < 2.0:
+    let c = 1
+if value <= 1.25:
+    let d = 1
+if value > 1.0:
+    let e = 1
+if value >= 1.25:
+    let f = 1
+return 0
+"#).unwrap();
+        for predicate in ["oeq", "une", "olt", "ole", "ogt", "oge"] {
+            assert!(ir.contains(&format!("fcmp {predicate} double")), "missing {predicate}");
+        }
     }
 
     #[test]
