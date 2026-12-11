@@ -20,6 +20,7 @@ pub mod llvm_types;
 pub mod module_registry;
 pub mod ownership;
 pub mod runtime;
+pub mod string_abi;
 pub mod parser;
 pub mod semantic;
 pub mod source_ownership;
