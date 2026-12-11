@@ -56,8 +56,9 @@ The following are not supported by the LLVM backend yet:
 
 The Rust runtime and interpreter support more language features than this
 backend. The runtime cdylib now exposes C-callable owned-string helpers
-(`mosh_string_new`, `mosh_string_clone`, `mosh_string_data`,
-`mosh_string_len`, and `mosh_string_drop`). These helpers copy validated UTF-8
+(`mosh_string_new`, `mosh_string_clone`, `mosh_string_concat`,
+`mosh_string_equal`, `mosh_string_data`, `mosh_string_len`, and
+`mosh_string_drop`). These helpers copy validated UTF-8
 into runtime-owned storage and require the same runtime to destroy it. They are
 ABI building blocks only: the LLVM emitter does not yet generate calls to them,
 and `.mosh` String values are still not natively executable. The matching C
