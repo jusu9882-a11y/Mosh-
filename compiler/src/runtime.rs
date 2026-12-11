@@ -338,6 +338,109 @@ impl std::fmt::Display for RuntimeString {
     }
 }
 
+/// Dynamically sized owned collection with a C-compatible data/length/capacity
+/// header. The element type must have a compatible layout before this header
+/// is shared with a foreign caller.
+#[repr(C)]
+pub struct RuntimeList<T> {
+    data: *mut T,
+    len: usize,
+    capacity: usize,
+    marker: std::marker::PhantomData<T>,
+}
+
+impl<T> RuntimeList<T> {
+    pub fn new() -> Self {
+        Self {
+            data: std::ptr::NonNull::<T>::dangling().as_ptr(),
+            len: 0,
+            capacity: 0,
+            marker: std::marker::PhantomData,
+        }
+    }
+
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn capacity(&self) -> usize { self.capacity }
+
+    pub fn as_slice(&self) -> &[T] {
+        // SAFETY: the fields always describe the live Vec allocation.
+        unsafe { std::slice::from_raw_parts(self.data, self.len) }
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: &mut self guarantees exclusive access to the elements.
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.len) }
+    }
+
+    pub fn get(&self, index: usize) -> Option<&T> {
+        self.as_slice().get(index)
+    }
+
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.as_mut_slice().get_mut(index)
+    }
+
+    pub fn push(&mut self, value: T) {
+        // SAFETY: this object uniquely owns the allocation represented by its fields.
+        let mut values = unsafe { Vec::from_raw_parts(self.data, self.len, self.capacity) };
+        values.push(value);
+        self.data = values.as_mut_ptr();
+        self.len = values.len();
+        self.capacity = values.capacity();
+        std::mem::forget(values);
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        // SAFETY: this object uniquely owns the allocation represented by its fields.
+        let mut values = unsafe { Vec::from_raw_parts(self.data, self.len, self.capacity) };
+        let result = values.pop();
+        self.data = values.as_mut_ptr();
+        self.len = values.len();
+        self.capacity = values.capacity();
+        std::mem::forget(values);
+        result
+    }
+
+    pub fn into_raw_parts(self) -> (*mut T, usize, usize) {
+        let this = std::mem::ManuallyDrop::new(self);
+        (this.data, this.len, this.capacity)
+    }
+
+    /// # Safety
+    /// Parts must be the exact parts of a live Vec<T> allocation, with
+    /// capacity >= len, transferred to this value exactly once.
+    pub unsafe fn from_raw_parts(data: *mut T, len: usize, capacity: usize) -> Self {
+        Self { data, len, capacity, marker: std::marker::PhantomData }
+    }
+}
+
+impl<T> Default for RuntimeList<T> {
+    fn default() -> Self { Self::new() }
+}
+impl<T: Clone> Clone for RuntimeList<T> {
+    fn clone(&self) -> Self {
+        let mut cloned = Self::new();
+        for value in self.as_slice() { cloned.push(value.clone()); }
+        cloned
+    }
+}
+impl<T: std::fmt::Debug> std::fmt::Debug for RuntimeList<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+impl<T: PartialEq> PartialEq for RuntimeList<T> {
+    fn eq(&self, other: &Self) -> bool { self.as_slice() == other.as_slice() }
+}
+impl<T: Eq> Eq for RuntimeList<T> {}
+impl<T> Drop for RuntimeList<T> {
+    fn drop(&mut self) {
+        // SAFETY: this value uniquely owns the Vec allocation captured at construction.
+        unsafe { drop(Vec::from_raw_parts(self.data, self.len, self.capacity)); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +470,38 @@ mod tests {
         let value = RuntimeString::new("");
         assert!(value.is_empty());
         assert_eq!(value.as_str(), "");
+    }
+
+    #[test]
+    fn runtime_list_grows_indexes_pops_and_clones() {
+        let mut values = RuntimeList::new();
+        values.push(10);
+        values.push(20);
+        values.push(30);
+        assert_eq!(values.len(), 3);
+        assert_eq!(values.get(1), Some(&20));
+        *values.get_mut(1).unwrap() = 25;
+        assert_eq!(values.pop(), Some(30));
+        let cloned = values.clone();
+        assert_eq!(cloned.as_slice(), &[10, 25]);
+        assert_eq!(values.as_slice(), &[10, 25]);
+    }
+
+    #[test]
+    fn runtime_list_transfers_ownership_through_raw_parts() {
+        let mut values = RuntimeList::new();
+        values.push(String::from("owned"));
+        let (data, len, capacity) = values.into_raw_parts();
+        // SAFETY: these exact parts were just transferred from RuntimeList.
+        let restored = unsafe { RuntimeList::from_raw_parts(data, len, capacity) };
+        assert_eq!(restored.get(0).map(String::as_str), Some("owned"));
+    }
+
+    #[test]
+    fn runtime_list_handles_empty_storage() {
+        let values = RuntimeList::<u64>::new();
+        assert!(values.is_empty());
+        assert_eq!(values.as_slice(), &[]);
     }
 
     #[test]
