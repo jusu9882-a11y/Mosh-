@@ -38,8 +38,8 @@ int main(void) {
     const char source[] = "let answer = 40 + 2\nanswer\n";
     char *result = mosh_runtime_eval(runtime, source);
     assert(result != NULL);
-    assert(strstr(result, "\\"ok\\":true") != NULL);
-    assert(strstr(result, "\\"value\\":\\"42\\"") != NULL);
+    assert(strstr(result, "\"ok\":true") != NULL);
+    assert(strstr(result, "\"value\":\"42\"") != NULL);
     mosh_string_free(result);
 
     result = mosh_runtime_eval(runtime, NULL);
@@ -57,7 +57,7 @@ int main(void) {
     ));
     result = mosh_runtime_eval(runtime, "device.sensors.latest()");
     assert(result != NULL);
-    assert(strstr(result, "\\"ok\\":true") != NULL);
+    assert(strstr(result, "\"ok\":true") != NULL);
     assert(strstr(result, "9.81") != NULL);
     mosh_string_free(result);
 
