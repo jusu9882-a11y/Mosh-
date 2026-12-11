@@ -206,14 +206,14 @@ mod tests {
 
     #[test]
     fn guards_division_and_remainder_against_zero() {
-        let division = lower("return 10 / 2\\n").unwrap();
+        let division = lower("return 10 / 2\n").unwrap();
         assert!(division.contains("icmp eq i64 2, 0"));
         assert!(division.contains("br i1"));
         assert!(division.contains("call void @llvm.trap()"));
         assert!(division.contains("unreachable"));
         assert!(division.contains("sdiv i64 10, 2"));
 
-        let remainder = lower("return 10 % 3\\n").unwrap();
+        let remainder = lower("return 10 % 3\n").unwrap();
         assert!(remainder.contains("icmp eq i64 3, 0"));
         assert!(remainder.contains("srem i64 10, 3"));
     }
