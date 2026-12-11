@@ -16,6 +16,7 @@ pub mod jni_bridge;
 pub mod layout;
 pub mod lexer;
 pub mod llvm_backend;
+pub mod llvm_types;
 pub mod module_registry;
 pub mod ownership;
 pub mod runtime;
