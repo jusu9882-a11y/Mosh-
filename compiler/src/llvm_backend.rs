@@ -182,6 +182,29 @@ impl FunctionEmitter {
                     writeln!(self.body, "  {result} = phi i64 [ {short_value}, %{short_label} ], [ {right_bool}, %logic_rhs_end{block} ]").unwrap();
                     return Ok(result);
                 }
+                let is_comparison = matches!(
+                    operator,
+                    TokenKind::Equal | TokenKind::NotEqual | TokenKind::Less
+                        | TokenKind::LessEqual | TokenKind::Greater | TokenKind::GreaterEqual
+                );
+                if is_comparison && (self.is_float_expr(left) || self.is_float_expr(right)) {
+                    let predicate = match operator {
+                        TokenKind::Equal => "oeq",
+                        TokenKind::NotEqual => "une",
+                        TokenKind::Less => "olt",
+                        TokenKind::LessEqual => "ole",
+                        TokenKind::Greater => "ogt",
+                        TokenKind::GreaterEqual => "oge",
+                        _ => unreachable!(),
+                    };
+                    let lhs = self.emit_float_expr(left)?;
+                    let rhs = self.emit_float_expr(right)?;
+                    let bit = self.temporary();
+                    writeln!(self.body, "  {bit} = fcmp {predicate} double {lhs}, {rhs}").unwrap();
+                    let result = self.temporary();
+                    writeln!(self.body, "  {result} = zext i1 {bit} to i64").unwrap();
+                    return Ok(result);
+                }
                 let left = self.emit_expr(left)?;
                 let right = self.emit_expr(right)?;
                 let comparison = match operator {
@@ -641,6 +664,35 @@ return 0
         for predicate in ["oeq", "une", "olt", "ole", "ogt", "oge"] {
             assert!(ir.contains(&format!("fcmp {predicate} double")), "missing {predicate}");
         }
+    }
+
+    #[test]
+    fn lowers_float_comparisons_as_integer_boolean_values() {
+        let ir = lower(r#"let value = 1.5
+let equal = value == 1.5
+let not_equal = value != 2.0
+let less = value < 2.0
+let less_equal = value <= 1.5
+let greater = value > 1.0
+let greater_equal = value >= 1.5
+return equal + not_equal + less + less_equal + greater + greater_equal
+"#).unwrap();
+        for predicate in ["oeq", "une", "olt", "ole", "ogt", "oge"] {
+            assert!(ir.contains(&format!("fcmp {predicate} double")), "missing {predicate}");
+        }
+        assert_eq!(ir.matches("zext i1").count(), 6);
+        assert!(ir.contains("add i64"));
+    }
+
+    #[test]
+    fn supports_mixed_float_integer_comparison_values() {
+        let ir = lower(r#"let value = 2.5
+let is_large = value > 2
+return is_large
+"#).unwrap();
+        assert!(ir.contains("sitofp i64 2 to double"));
+        assert!(ir.contains("fcmp ogt double"));
+        assert!(ir.contains("zext i1"));
     }
 
     #[test]
