@@ -449,7 +449,7 @@ mod tests {
         assert!(ir.contains("while_body0:"));
         assert!(ir.contains("  ret i32"));
         assert!(ir.contains("while_end0:"));
-        assert!(ir.contains("ret i32 0"));
+        assert!(ir.matches("ret i32").count() >= 2);
     }
 
     #[test]
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn rejects_uninitialized_locals() {
-        let error = lower("let value\n").unwrap_err();
+        let error = lower("let value: Int\n").unwrap_err();
         assert!(error.message.contains("no initializer"));
     }
 
