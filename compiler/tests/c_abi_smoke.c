@@ -30,6 +30,7 @@ int main(void) {
     MoshString joined;
     assert(mosh_string_new(suffix, sizeof(suffix), &suffix_string) == 0);
     assert(mosh_string_concat(&original, &suffix_string, &joined) == 0);
+    assert(mosh_string_concat(&original, &suffix_string, &original) == 1);
     const uint8_t expected_joined[] = {
         'M', 'o', 's', 'h', ' ', 0xF0, 0x9F, 0xA6, 0x80,
         ' ', 0xF0, 0x9F, 0xA6, 0x80
