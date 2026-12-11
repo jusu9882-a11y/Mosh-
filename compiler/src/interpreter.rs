@@ -481,6 +481,19 @@ impl Interpreter {
     }
 
     pub fn execute(&mut self, program: &Program) -> Result<Value, RuntimeError> {
+        if !self.c_functions.is_empty() {
+            let bindings = self.c_functions.iter()
+                .map(|(name, declaration)| (name.clone(), declaration.clone()))
+                .collect::<Vec<_>>();
+            if let Err(errors) = crate::typecheck::check_with_c_functions(program, &bindings) {
+                if let Some(error) = errors.first() {
+                    return Err(self.error(
+                        &format!("native function type check failed: {}", error.message),
+                        error.span,
+                    ));
+                }
+            }
+        }
         let mut last = Value::Nil;
         for statement in &program.statements {
             if let Stmt::Expression { expression, .. } = statement {
