@@ -102,6 +102,7 @@ jobs:
         run: cargo test --all-targets
       - name: Build Windows embeddable runtime DLL
         run: cargo build --lib
+      - uses: ilammy/msvc-dev-cmd@v1
       - name: Compile and run native C consumer with MSVC
         shell: pwsh
         run: |
