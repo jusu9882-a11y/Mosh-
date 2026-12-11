@@ -56,6 +56,10 @@ jobs:
         run: |
           cargo run --bin mosh -- compile ../examples/llvm_comparisons.mosh target/llvm_comparisons
           ./target/llvm_comparisons
+      - name: Compile and run native short-circuit logical example with Clang
+        run: |
+          cargo run --bin mosh -- compile ../examples/llvm_short_circuit.mosh target/llvm_short_circuit
+          ./target/llvm_short_circuit
       - name: Run Mosh assertion test file
         run: cargo run --bin mosh -- test ../examples/test_assertions.mosh
       - name: Check valid collection types
