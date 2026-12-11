@@ -92,7 +92,7 @@ jobs:
       - name: Reject invalid static types
         shell: bash
         run: |
-          printf '%s\\n' 'let invalid: Int = "not an integer"' > "$RUNNER_TEMP/invalid.mosh"
+          printf '%s\n' 'let invalid: Int = "not an integer"' > "$RUNNER_TEMP/invalid.mosh"
           if cargo run --quiet --bin mosh -- check "$RUNNER_TEMP/invalid.mosh"; then
             echo "mosh check accepted an invalid type"
             exit 1
@@ -122,8 +122,8 @@ jobs:
       - name: Smoke-test multiline REPL
         shell: bash
         run: |
-          output=$(printf 'mut n = 0\\nwhile n < 2:\\n    n = n + 1\\n\\nn\\n:quit\\n' | cargo run --quiet --bin mosh)
-          printf '%s\\n' "$output"
+          output=$(printf 'mut n = 0\nwhile n < 2:\n    n = n + 1\n\nn\n:quit\n' | cargo run --quiet --bin mosh)
+          printf '%s\n' "$output"
           grep -q '2' <<< "$output"
 
   windows:
@@ -148,11 +148,11 @@ jobs:
         shell: pwsh
         run: |
           cl /nologo /std:c11 /W4 /WX /I include tests/c_abi_smoke.c /link /LIBPATH:target/debug moshc.dll.lib /OUT:c_abi_smoke.exe
-          $env:PATH = "$PWD\\target\\debug;$env:PATH"
-          .\\c_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\c_abi_smoke.exe
       - name: Compile and run native C++ consumer with MSVC
         shell: pwsh
         run: |
           cl /nologo /std:c++17 /W4 /WX /I include tests/cpp_abi_smoke.cpp /link /LIBPATH:target/debug moshc.dll.lib /OUT:cpp_abi_smoke.exe
-          $env:PATH = "$PWD\\target\\debug;$env:PATH"
-          .\\cpp_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\cpp_abi_smoke.exe
