@@ -39,7 +39,7 @@ jobs:
           target/c_abi_smoke
       - name: Compile and run native C++ ABI consumer
         run: |
-          c++ -std=c++17 -Wall -Wextra -Werror -I include tests/cpp_abi_smoke.cpp -L target/debug -lmoshc -Wl,-rpath,\"$PWD/target/debug\" -o target/cpp_abi_smoke
+          c++ -std=c++17 -Wall -Wextra -Werror -I include tests/cpp_abi_smoke.cpp -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/cpp_abi_smoke
           target/cpp_abi_smoke
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
@@ -105,11 +105,11 @@ jobs:
         shell: pwsh
         run: |
           cl /nologo /std:c11 /W4 /WX /I include tests/c_abi_smoke.c /link /LIBPATH:target/debug moshc.dll.lib /OUT:c_abi_smoke.exe
-          $env:PATH = "$PWD\\target\\debug;$env:PATH"
-          .\\c_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\c_abi_smoke.exe
       - name: Compile and run native C++ consumer with MSVC
         shell: pwsh
         run: |
           cl /nologo /std:c++17 /W4 /WX /I include tests/cpp_abi_smoke.cpp /link /LIBPATH:target/debug moshc.dll.lib /OUT:cpp_abi_smoke.exe
-          $env:PATH = "$PWD\\target\\debug;$env:PATH"
-          .\\cpp_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\cpp_abi_smoke.exe
