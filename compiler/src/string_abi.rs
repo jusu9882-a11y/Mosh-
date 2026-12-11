@@ -67,6 +67,70 @@ pub unsafe extern "C" fn mosh_string_clone(
     0
 }
 
+/// Concatenate two live owned strings into caller-provided uninitialized storage.
+///
+/// Returns 0 on success and 1 for invalid pointers/aliasing, or 3 if the
+/// combined byte length overflows usize.
+///
+/// # Safety
+/// `left` and `right` must point to live RuntimeString values. `out`
+/// must point to writable, properly aligned, uninitialized RuntimeString
+/// storage and must not alias either input.
+#[no_mangle]
+pub unsafe extern "C" fn mosh_string_concat(
+    left: *const RuntimeString,
+    right: *const RuntimeString,
+    out: *mut RuntimeString,
+) -> i32 {
+    if left.is_null() || right.is_null() || out.is_null()
+        || out == left.cast_mut() || out == right.cast_mut()
+    {
+        return 1;
+    }
+
+    // SAFETY: the caller guarantees both inputs are live strings.
+    let left = unsafe { &*left };
+    // SAFETY: the caller guarantees both inputs are live strings.
+    let right = unsafe { &*right };
+    let Some(total_len) = left.len().checked_add(right.len()) else {
+        return 3;
+    };
+
+    let mut bytes = Vec::with_capacity(total_len);
+    bytes.extend_from_slice(left.as_str().as_bytes());
+    bytes.extend_from_slice(right.as_str().as_bytes());
+    let len = bytes.len();
+    let capacity = bytes.capacity();
+    let data = bytes.as_mut_ptr();
+    std::mem::forget(bytes);
+
+    // SAFETY: bytes came from a Vec<u8>, and concatenating valid UTF-8
+    // strings preserves UTF-8 validity. Ownership transfers exactly once.
+    let value = unsafe { RuntimeString::from_raw_parts(data, len, capacity) }
+        .expect("concatenating valid UTF-8 strings remains valid UTF-8");
+    // SAFETY: the caller guarantees out is uninitialized writable storage.
+    unsafe { ptr::write(out, value) };
+    0
+}
+
+/// Compare two live owned strings by their UTF-8 contents.
+///
+/// Returns 1 when equal, 0 when different or when either pointer is null.
+///
+/// # Safety
+/// Every non-null input must point to a live RuntimeString.
+#[no_mangle]
+pub unsafe extern "C" fn mosh_string_equal(
+    left: *const RuntimeString,
+    right: *const RuntimeString,
+) -> i32 {
+    if left.is_null() || right.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller guarantees non-null inputs point to live strings.
+    i32::from(unsafe { (&*left).as_str() == (&*right).as_str() })
+}
+
 /// Destroy one initialized runtime string.
 ///
 /// # Safety
@@ -142,6 +206,25 @@ mod tests {
             mosh_string_drop(original.as_mut_ptr());
             mosh_string_drop(cloned.as_mut_ptr());
         }
+    }
+
+    #[test]
+    fn c_abi_concatenates_and_compares_owned_strings() {
+        let left = RuntimeString::new("Mosh ");
+        let right = RuntimeString::new("🦀");
+        let mut joined = std::mem::MaybeUninit::<RuntimeString>::uninit();
+
+        // SAFETY: inputs are live; joined is uninitialized output storage.
+        assert_eq!(unsafe { mosh_string_concat(&left, &right, joined.as_mut_ptr()) }, 0);
+        // SAFETY: successful concat initialized joined.
+        assert_eq!(unsafe { (&*joined.as_ptr()).as_str() }, "Mosh 🦀");
+        // SAFETY: all three inputs are live for the duration of each call.
+        assert_eq!(unsafe { mosh_string_equal(joined.as_ptr(), joined.as_ptr()) }, 1);
+        assert_eq!(unsafe { mosh_string_equal(&left, &right) }, 0);
+        assert_eq!(unsafe { mosh_string_equal(ptr::null(), &right) }, 0);
+
+        // SAFETY: joined contains one live value with unique ownership.
+        unsafe { mosh_string_drop(joined.as_mut_ptr()) };
     }
 
     #[test]
