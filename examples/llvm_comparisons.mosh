@@ -1,0 +1,11 @@
+let equal = 4 == 4
+let different = 4 != 5
+let less = 3 < 4
+let less_equal = 4 <= 4
+let greater = 5 > 4
+let greater_equal = 5 >= 5
+let total = equal + different + less + less_equal + greater + greater_equal
+if total == 6:
+    return 0
+else:
+    return 1
