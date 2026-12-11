@@ -89,6 +89,22 @@ impl FunctionEmitter {
             Expr::Binary { left, operator, right, .. } => {
                 let left = self.emit_expr(left)?;
                 let right = self.emit_expr(right)?;
+                let comparison = match operator {
+                    TokenKind::Equal => Some("eq"),
+                    TokenKind::NotEqual => Some("ne"),
+                    TokenKind::Less => Some("slt"),
+                    TokenKind::LessEqual => Some("sle"),
+                    TokenKind::Greater => Some("sgt"),
+                    TokenKind::GreaterEqual => Some("sge"),
+                    _ => None,
+                };
+                if let Some(predicate) = comparison {
+                    let bit = self.temporary();
+                    writeln!(self.body, "  {bit} = icmp {predicate} i64 {left}, {right}").unwrap();
+                    let result = self.temporary();
+                    writeln!(self.body, "  {result} = zext i1 {bit} to i64").unwrap();
+                    return Ok(result);
+                }
                 let instruction = match operator {
                     TokenKind::Plus => "add",
                     TokenKind::Minus => "sub",
@@ -410,6 +426,18 @@ mod tests {
         assert!(ir.contains("load i64"));
         assert!(ir.contains("trunc i64"));
         assert!(ir.contains("ret i32"));
+    }
+
+    #[test]
+    fn lowers_comparisons_as_integer_boolean_values() {
+        let ir = lower("let equal = 4 == 4\\nlet different = 4 != 5\\nlet less = 3 < 4\\nlet less_equal = 4 <= 4\\nlet greater = 5 > 4\\nlet greater_equal = 5 >= 5\\nreturn equal + different + less + less_equal + greater + greater_equal\\n").unwrap();
+        assert!(ir.contains("icmp eq i64 4, 4"));
+        assert!(ir.contains("icmp ne i64 4, 5"));
+        assert!(ir.contains("icmp slt i64 3, 4"));
+        assert!(ir.contains("icmp sle i64 4, 4"));
+        assert!(ir.contains("icmp sgt i64 5, 4"));
+        assert!(ir.contains("icmp sge i64 5, 5"));
+        assert_eq!(ir.matches("zext i1").count(), 6);
     }
 
     #[test]
