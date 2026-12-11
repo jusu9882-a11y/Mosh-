@@ -62,7 +62,7 @@ impl FunctionEmitter {
             Expr::Float { value, .. } => {
                 let parsed = value.parse::<f64>().map_err(|_| CodegenError { message: format!("invalid floating-point literal '{value}'") })?;
                 if !parsed.is_finite() { return Err(CodegenError { message: "non-finite Float literals are not supported by the LLVM backend".into() }); }
-                Ok(format!("{:e}", parsed))
+                Ok(format!("{:.17e}", parsed))
             }
             Expr::Integer { value, .. } => {
                 let parsed = value.parse::<i64>().map_err(|_| CodegenError { message: format!("integer literal '{value}' is outside the i64 range") })?;
