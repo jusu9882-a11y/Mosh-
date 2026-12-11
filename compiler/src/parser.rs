@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn parses_extern_c_declarations_alongside_normal_source_statements() {
-        let source = "extern \"C\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\\nlet answer: Float = 1.0\\n";
+        let source = "extern \"C\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\nlet answer: Float = 1.0\\n";
         let tokens = tokenize(source).expect("source should tokenize");
         let output = super::parse_with_extern_c(&tokens).expect("mixed source should parse");
         assert_eq!(output.declarations.len(), 1);
@@ -1009,7 +1009,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_extern_c_declarations_in_mixed_source() {
-        let source = "extern \"Rust\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\\nlet answer = 1\\n";
+        let source = "extern \"Rust\" function native_cos(value: CDouble) -> CDouble from \"libm.so.6\"\nlet answer = 1\\n";
         let tokens = tokenize(source).expect("source should tokenize");
         let error = super::parse_with_extern_c(&tokens).unwrap_err();
         assert!(error.message.contains("unsupported ABI"));
