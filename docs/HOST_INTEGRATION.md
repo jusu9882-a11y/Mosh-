@@ -134,7 +134,31 @@ The library handle owns the loaded module and must remain alive while its symbol
 
 The `moshc::c_abi` module separately validates scalar signature types (`CVoid` as return-only, `CBool`, `CChar`, `CUChar`, `CShort`, `CUShort`, `CInt`, `CUInt`, `CLongLong`, `CULongLong`, `CSize`, `CFloat`, `CDouble`, and opaque `CPtr`) and range-checks scalar marshalling.
 
-This is a Rust-host integration API, **not yet Mosh source-level `extern "C"` syntax**. Struct-by-value layouts, C strings, variadic calls, callbacks, automatic pointer ownership, and safe pointer dereferencing remain unsupported. Do not pass pointers until a separate ownership/lifetime contract is in place.
+This is a Rust-host integration API. The parser also supports top-level `.mosh` declarations using `extern "C"` syntax; the host must explicitly register the parsed declarations before executing source. Struct-by-value layouts, C strings, variadic calls, callbacks, automatic pointer ownership, and safe pointer dereferencing remain unsupported. Do not pass pointers until a separate ownership/lifetime contract is in place.
+
+### Parsing and registering source-level extern declarations
+
+A source file may place top-level native declarations alongside ordinary Mosh statements:
+
+```mosh
+extern "C" function native_cos(value: CDouble) -> CDouble from "libm.so.6"
+let answer: Float = native_cos(0.0)
+```
+
+The parser returns the executable program and native declarations separately. The embedding host then opts into the unsafe native boundary explicitly:
+
+```rust
+let tokens = moshc::lexer::tokenize(source)?;
+let parsed = moshc::parser::parse_with_extern_c(&tokens)?;
+let mut runtime = Interpreter::new();
+
+// SAFETY: the host has verified the actual exported symbol ABI.
+unsafe { runtime.register_extern_c_declarations(&parsed.declarations)?; }
+
+let result = runtime.execute(&parsed.program)?;
+```
+
+The symbol name is currently also the Mosh binding name; aliases are not supported. Parsing does not load libraries or execute native code. Registration is a separate unsafe host decision. Static checking of registered calls currently supports only `CInt -> CInt`, `CDouble -> CDouble`, and `(CDouble, CDouble) -> CDouble`.
 
 ## Security
 
