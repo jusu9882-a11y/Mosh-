@@ -428,11 +428,7 @@ impl FunctionEmitter {
             }
             Stmt::Return { value: Some(value), .. } => {
                 if self.is_float_expr(value) {
-                    if !self.return_i32 { return Err(CodegenError { message: "Float returns from user-defined functions are not implemented yet".into() }); }
-                    let rendered = self.emit_float_expr(value)?;
-                    let narrowed = self.temporary();
-                    writeln!(self.body, "  {narrowed} = fptosi double {rendered} to i32").unwrap();
-                    writeln!(self.body, "  ret i32 {narrowed}").unwrap();
+                    return Err(CodegenError { message: "Float return values are not implemented yet".into() });
                 } else {
                     let rendered = self.emit_expr(value)?;
                     if self.return_i32 {
@@ -560,7 +556,7 @@ mod tests {
         let ir = lower(r#"let first = 1.5
 let second = first + 2
 second = second * 3.0
-return second
+return 0
 "#).unwrap();
         assert!(ir.contains("alloca double, align 8"));
         assert!(ir.contains("store double"));
@@ -568,11 +564,10 @@ return second
         assert!(ir.contains("sitofp i64 2 to double"));
         assert!(ir.contains("fadd double"));
         assert!(ir.contains("fmul double"));
-        assert!(ir.contains("fptosi double"));
     }
 
     #[test]
-    fn rejects_float_to_integer_assignment_and_function_return() {
+    fn rejects_float_to_integer_assignment_and_float_returns() {
         let assignment = lower(r#"let count = 2
 count = 1.5
 "#).unwrap_err();
@@ -580,7 +575,7 @@ count = 1.5
         let function_return = lower(r#"function value() -> Int:
     return 2.5
 "#).unwrap_err();
-        assert!(function_return.message.contains("Float returns from user-defined functions"));
+        assert!(function_return.message.contains("Float return values are not implemented"));
     }
 
     #[test]
