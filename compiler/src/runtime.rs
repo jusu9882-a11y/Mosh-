@@ -382,13 +382,17 @@ impl<T> RuntimeList<T> {
     }
 
     pub fn push(&mut self, value: T) {
+        // Keep the reconstructed Vec in ManuallyDrop while growing it. If
+        // Vec::push panics (for example, on capacity overflow), unwinding must
+        // not free the allocation while self still stores its original parts.
         // SAFETY: this object uniquely owns the allocation represented by its fields.
-        let mut values = unsafe { Vec::from_raw_parts(self.data, self.len, self.capacity) };
+        let mut values = std::mem::ManuallyDrop::new(unsafe {
+            Vec::from_raw_parts(self.data, self.len, self.capacity)
+        });
         values.push(value);
         self.data = values.as_mut_ptr();
         self.len = values.len();
         self.capacity = values.capacity();
-        std::mem::forget(values);
     }
 
     pub fn pop(&mut self) -> Option<T> {
