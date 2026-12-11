@@ -116,6 +116,26 @@ impl CLibrary {
         self.call_i32_1(&symbol, argument)
     }
 
+    /// Invoke a declaration with the C int(void) scalar ABI.
+    ///
+    /// # Safety
+    /// The loaded library must be the library named by the declaration, and its
+    /// exported symbol must really have the declared C signature.
+    pub unsafe fn call_declared_i32_0(
+        &self,
+        declaration: &crate::c_abi::CFunctionDeclaration,
+    ) -> Result<i32, String> {
+        use crate::c_abi::CAbiType;
+        if !declaration.signature.parameters.is_empty()
+            || declaration.signature.result != CAbiType::Int
+        {
+            return Err("declared C function signature is not supported by this call adapter; expected () -> CInt".into());
+        }
+        let mut symbol = declaration.symbol.as_bytes().to_vec();
+        symbol.push(0);
+        self.call_i32_0(&symbol)
+    }
+
     /// Invoke a declaration using the currently supported C double(double) ABI.
     ///
     /// # Safety
@@ -181,6 +201,20 @@ mod tests {
         let incompatible = CFunctionDeclaration::new("C", "libc.so.6", "abs", &["CDouble"], "CDouble")
             .expect("valid declaration metadata");
         assert!(unsafe { library.call_declared_i32_1(&incompatible, 1) }.unwrap_err().contains("expected CInt"));
+    }
+
+    #[test]
+    fn declared_zero_argument_integer_calls_use_real_c_symbols() {
+        use crate::c_abi::CFunctionDeclaration;
+        let library = unsafe { CLibrary::open("libc.so.6") }.expect("load libc");
+        let declaration = CFunctionDeclaration::new("C", "libc.so.6", "getpid", &[], "CInt")
+            .expect("valid getpid declaration");
+        assert!(unsafe { library.call_declared_i32_0(&declaration) }.unwrap() > 0);
+
+        let incompatible = CFunctionDeclaration::new("C", "libc.so.6", "getpid", &["CInt"], "CInt")
+            .expect("valid metadata shape");
+        assert!(unsafe { library.call_declared_i32_0(&incompatible) }
+            .unwrap_err().contains("expected () -> CInt"));
     }
 
     #[test]
