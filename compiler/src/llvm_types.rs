@@ -1,8 +1,9 @@
 //! Shared scalar type descriptions for the LLVM backend.
 //!
 //! The current emitter lowers integer and floating-point scalars. Bool and
-//! String remain represented here for the next backend/runtime ABI stages;
-//! their presence in this enum does not imply that source-level lowering exists.
+//! String are described for ABI planning only; their presence here does not
+//! imply source-level LLVM lowering or runtime ownership integration. The
+//! current String aggregate spelling describes the 64-bit native ABI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeType {
     Int,
