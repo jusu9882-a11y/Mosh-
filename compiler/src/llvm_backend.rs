@@ -680,7 +680,7 @@ count = 1.5
         let function_return = lower(r#"function value() -> Int:
     return 2.5
 "#).unwrap_err();
-        assert!(function_return.message.contains("Float return values are not implemented"));
+        assert!(function_return.message.contains("Float expression cannot be returned from an Int function"));
     }
 
     #[test]
@@ -914,7 +914,7 @@ return is_large
     #[test]
     fn rejects_unsupported_function_types_and_bad_call_arity() {
         let type_error = lower("function bad(value: String) -> Int:\n    return 0\n").unwrap_err();
-        assert!(type_error.message.contains("only Int/i64 parameters"));
+        assert!(type_error.message.contains("Int/i64 and Float/f64 parameters"));
         let arity_error = lower("function one(value: Int) -> Int:\n    return value\nreturn one()\n").unwrap_err();
         assert!(arity_error.message.contains("expects 1 arguments, got 0"));
     }
