@@ -21,6 +21,12 @@ impl std::fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
+#[derive(Clone, Debug)]
+struct FunctionSignature {
+    parameters: Vec<bool>,
+    returns_float: bool,
+}
+
 #[derive(Default)]
 struct FunctionEmitter {
     body: String,
@@ -31,8 +37,9 @@ struct FunctionEmitter {
     next_guard: usize,
     next_block: usize,
     terminated: bool,
-    function_signatures: HashMap<String, usize>,
+    function_signatures: HashMap<String, FunctionSignature>,
     return_i32: bool,
+    return_float: bool,
 }
 
 impl FunctionEmitter {
@@ -40,6 +47,10 @@ impl FunctionEmitter {
         match expr {
             Expr::Float { .. } => true,
             Expr::Identifier { name, .. } => self.float_variables.contains_key(name),
+            Expr::Call { callee, .. } => match callee.as_ref() {
+                Expr::Identifier { name, .. } => self.function_signatures.get(name).is_some_and(|signature| signature.returns_float),
+                _ => false,
+            },
             Expr::Unary { operator: TokenKind::Minus, operand, .. } => self.is_float_expr(operand),
             Expr::Binary { left, right, operator, .. } if matches!(operator, TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash) => self.is_float_expr(left) || self.is_float_expr(right),
             _ => false,
@@ -63,6 +74,34 @@ impl FunctionEmitter {
                 let slot = self.float_variables.get(name).cloned().ok_or_else(|| CodegenError { message: format!("unknown Float local '{name}' in LLVM backend") })?;
                 let result = self.temporary();
                 writeln!(self.body, "  {result} = load double, ptr {slot}, align 8").unwrap();
+                Ok(result)
+            }
+            Expr::Call { callee, arguments, .. } => {
+                let Expr::Identifier { name, .. } = callee.as_ref() else {
+                    return Err(CodegenError { message: "LLVM backend supports calls only to named user-defined functions".into() });
+                };
+                let signature = self.function_signatures.get(name).cloned().ok_or_else(|| CodegenError { message: format!("unknown function '{name}' in LLVM backend") })?;
+                if !signature.returns_float {
+                    return Err(CodegenError { message: format!("function '{name}' does not return Float") });
+                }
+                if arguments.len() != signature.parameters.len() {
+                    return Err(CodegenError { message: format!("function '{name}' expects {} arguments, got {}", signature.parameters.len(), arguments.len()) });
+                }
+                let mut rendered = Vec::with_capacity(arguments.len());
+                for (argument, expects_float) in arguments.iter().zip(signature.parameters.iter()) {
+                    if *expects_float {
+                        let value = self.emit_float_expr(argument)?;
+                        rendered.push(format!("double {value}"));
+                    } else {
+                        if self.is_float_expr(argument) {
+                            return Err(CodegenError { message: format!("Float argument passed to Int parameter of function '{name}'") });
+                        }
+                        let value = self.emit_expr(argument)?;
+                        rendered.push(format!("i64 {value}"));
+                    }
+                }
+                let result = self.temporary();
+                writeln!(self.body, "  {result} = call double @{name}({})", rendered.join(", ")).unwrap();
                 Ok(result)
             }
             Expr::Unary { operator: TokenKind::Minus, operand, .. } => {
@@ -121,21 +160,27 @@ impl FunctionEmitter {
             }
             Expr::Call { callee, arguments, .. } => {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
-                    return Err(CodegenError {
-                        message: "LLVM backend supports calls only to named user-defined functions".into(),
-                    });
+                    return Err(CodegenError { message: "LLVM backend supports calls only to named user-defined functions".into() });
                 };
-                let expected = self.function_signatures.get(name).copied().ok_or_else(|| CodegenError {
-                    message: format!("unknown function '{name}' in LLVM backend"),
-                })?;
-                if arguments.len() != expected {
-                    return Err(CodegenError {
-                        message: format!("function '{name}' expects {expected} arguments, got {}", arguments.len()),
-                    });
+                let signature = self.function_signatures.get(name).cloned().ok_or_else(|| CodegenError { message: format!("unknown function '{name}' in LLVM backend") })?;
+                if signature.returns_float {
+                    return Err(CodegenError { message: format!("function '{name}' returns Float and cannot be used as an Int expression") });
+                }
+                if arguments.len() != signature.parameters.len() {
+                    return Err(CodegenError { message: format!("function '{name}' expects {} arguments, got {}", signature.parameters.len(), arguments.len()) });
                 }
                 let mut rendered = Vec::with_capacity(arguments.len());
-                for argument in arguments {
-                    rendered.push(format!("i64 {}", self.emit_expr(argument)?));
+                for (argument, expects_float) in arguments.iter().zip(signature.parameters.iter()) {
+                    if *expects_float {
+                        let value = self.emit_float_expr(argument)?;
+                        rendered.push(format!("double {value}"));
+                    } else {
+                        if self.is_float_expr(argument) {
+                            return Err(CodegenError { message: format!("Float argument passed to Int parameter of function '{name}'") });
+                        }
+                        let value = self.emit_expr(argument)?;
+                        rendered.push(format!("i64 {value}"));
+                    }
                 }
                 let result = self.temporary();
                 writeln!(self.body, "  {result} = call i64 @{name}({})", rendered.join(", ")).unwrap();
@@ -473,9 +518,16 @@ impl FunctionEmitter {
                 Ok(())
             }
             Stmt::Return { value: Some(value), .. } => {
-                if self.is_float_expr(value) {
-                    return Err(CodegenError { message: "Float return values are not implemented yet".into() });
+                if self.return_float {
+                    if !self.is_float_expr(value) {
+                        return Err(CodegenError { message: "Int expression cannot be returned from a Float function".into() });
+                    }
+                    let rendered = self.emit_float_expr(value)?;
+                    writeln!(self.body, "  ret double {rendered}").unwrap();
                 } else {
+                    if self.is_float_expr(value) {
+                        return Err(CodegenError { message: "Float expression cannot be returned from an Int function".into() });
+                    }
                     let rendered = self.emit_expr(value)?;
                     if self.return_i32 {
                         let narrowed = self.temporary();
@@ -487,6 +539,9 @@ impl FunctionEmitter {
                 Ok(())
             }
             Stmt::Return { value: None, .. } => {
+                if self.return_float {
+                    return Err(CodegenError { message: "Float function must return a Float value".into() });
+                }
                 self.body.push_str(if self.return_i32 { "  ret i32 0\n" } else { "  ret i64 0\n" });
                 self.terminated = true;
                 Ok(())
@@ -505,21 +560,26 @@ impl FunctionEmitter {
 pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
     let mut function_signatures = HashMap::new();
     for statement in &program.statements {
-        if let Stmt::Function { name, params, .. } = statement {
-            if function_signatures.insert(name.clone(), params.len()).is_some() {
+        if let Stmt::Function { name, params, return_type, .. } = statement {
+            let signature = FunctionSignature {
+                parameters: params.iter().map(|parameter| matches!(parameter.ty.name.as_str(), "Float" | "f64" | "double")).collect(),
+                returns_float: return_type.as_ref().is_some_and(|ty| matches!(ty.name.as_str(), "Float" | "f64" | "double")),
+            };
+            if function_signatures.insert(name.clone(), signature).is_some() {
                 return Err(CodegenError { message: format!("duplicate function '{name}'") });
             }
             let mut parameter_names = std::collections::HashSet::new();
             for parameter in params {
                 if !parameter_names.insert(parameter.name.as_str()) {
-                    return Err(CodegenError {
-                        message: format!("duplicate parameter '{}' in function '{name}'", parameter.name),
-                    });
+                    return Err(CodegenError { message: format!("duplicate parameter '{}' in function '{name}'", parameter.name) });
                 }
-                if !matches!(parameter.ty.name.as_str(), "Int" | "i64") {
-                    return Err(CodegenError {
-                        message: format!("LLVM backend supports only Int/i64 parameters; '{}' is unsupported", parameter.ty.name),
-                    });
+                if !matches!(parameter.ty.name.as_str(), "Int" | "i64" | "Float" | "f64" | "double") {
+                    return Err(CodegenError { message: format!("LLVM backend supports only Int/i64 and Float/f64 parameters; '{}' is unsupported", parameter.ty.name) });
+                }
+            }
+            if let Some(ty) = return_type {
+                if !matches!(ty.name.as_str(), "Int" | "i64" | "Float" | "f64" | "double") {
+                    return Err(CodegenError { message: format!("LLVM backend supports only Int/i64 and Float/f64 return types; '{}' is unsupported", ty.name) });
                 }
             }
         }
@@ -533,33 +593,32 @@ pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
         let Stmt::Function { name, params, return_type, body, .. } = statement else {
             continue;
         };
-        if let Some(return_type) = return_type {
-            if !matches!(return_type.name.as_str(), "Int" | "i64") {
-                return Err(CodegenError {
-                    message: format!("LLVM backend supports only Int/i64 return types; '{}' is unsupported", return_type.name),
-                });
-            }
-        }
         let mut function = FunctionEmitter {
             function_signatures: function_signatures.clone(),
             ..FunctionEmitter::default()
         };
         let mut arguments = Vec::with_capacity(params.len());
         for (index, parameter) in params.iter().enumerate() {
-            arguments.push(format!("i64 %arg{index}"));
+            let is_float = matches!(parameter.ty.name.as_str(), "Float" | "f64" | "double");
+            let llvm_type = if is_float { "double" } else { "i64" };
+            arguments.push(format!("{llvm_type} %arg{index}"));
             let slot = format!("%slot{}", function.next_slot);
             function.next_slot += 1;
-            writeln!(function.body, "  {slot} = alloca i64, align 8").unwrap();
-            writeln!(function.body, "  store i64 %arg{index}, ptr {slot}, align 8").unwrap();
-            function.variables.insert(parameter.name.clone(), slot);
+            writeln!(function.body, "  {slot} = alloca {llvm_type}, align 8").unwrap();
+            writeln!(function.body, "  store {llvm_type} %arg{index}, ptr {slot}, align 8").unwrap();
+            if is_float { function.float_variables.insert(parameter.name.clone(), slot); }
+            else { function.variables.insert(parameter.name.clone(), slot); }
         }
+        function.return_float = return_type.as_ref().is_some_and(|ty| matches!(ty.name.as_str(), "Float" | "f64" | "double"));
         for body_statement in body {
             function.emit_statement(body_statement)?;
         }
         if !function.terminated {
-            function.body.push_str("  ret i64 0\n");
+            if function.return_float { function.body.push_str("  ret double 0.0\n"); }
+            else { function.body.push_str("  ret i64 0\n"); }
         }
-        writeln!(ir, "define i64 @{name}({}) {{", arguments.join(", ")).unwrap();
+        let llvm_return = if function.return_float { "double" } else { "i64" };
+        writeln!(ir, "define {llvm_return} @{name}({}) {{", arguments.join(", ")).unwrap();
         ir.push_str("entry:\n");
         ir.push_str(&function.body);
         ir.push_str("}\n\n");
@@ -829,6 +888,27 @@ return is_large
     fn rejects_duplicate_function_parameters() {
         let error = lower("function bad(value: Int, value: Int) -> Int:\n    return value\n").unwrap_err();
         assert!(error.message.contains("duplicate parameter 'value'"));
+    }
+
+    #[test]
+    fn lowers_float_function_parameters_returns_and_nested_calls() {
+        let ir = lower("function add(a: Float, b: Float) -> Float:\n    return a + b\nfunction scale(value: Float) -> Float:\n    return add(value, 2.5) * 2.0\nlet result = scale(3)\nreturn 0\n").unwrap();
+        assert!(ir.contains("define double @add(double %arg0, double %arg1)"));
+        assert!(ir.contains("define double @scale(double %arg0)"));
+        assert!(ir.contains("call double @add(double"));
+        assert!(ir.contains("call double @scale(double"));
+        assert!(ir.contains("sitofp i64 3 to double"));
+        assert!(ir.contains("ret double"));
+    }
+
+    #[test]
+    fn rejects_float_function_type_mismatches() {
+        let bad_return = lower("function wrong() -> Float:\n    return 1\n").unwrap_err();
+        assert!(bad_return.message.contains("Int expression cannot be returned from a Float function"));
+        let bad_argument = lower("function takes_int(value: Int) -> Int:\n    return value\nreturn takes_int(1.5)\n").unwrap_err();
+        assert!(bad_argument.message.contains("Float argument passed to Int parameter"));
+        let bad_result = lower("function gives_float() -> Float:\n    return 1.5\nlet count = gives_float()\nreturn count\n").unwrap_err();
+        assert!(bad_result.message.contains("Float expression cannot be returned from an Int function"));
     }
 
     #[test]
