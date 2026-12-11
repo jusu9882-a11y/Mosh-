@@ -6,6 +6,8 @@
 pub mod ai;
 pub mod android_backend;
 pub mod builtins;
+pub mod c_abi;
+pub mod c_library;
 pub mod device;
 pub mod device_stream;
 pub mod ffi;

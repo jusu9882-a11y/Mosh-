@@ -1,6 +1,7 @@
 name: Rust compiler checks
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - "compiler/**"
@@ -37,6 +38,10 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I include tests/c_abi_smoke.c -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/c_abi_smoke
           target/c_abi_smoke
+      - name: Compile and run native C++ ABI consumer
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -I include tests/cpp_abi_smoke.cpp -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/cpp_abi_smoke
+          target/cpp_abi_smoke
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
       - name: Run Mosh assertion test file
@@ -79,3 +84,34 @@ jobs:
           output=$(printf 'mut n = 0\nwhile n < 2:\n    n = n + 1\n\nn\n:quit\n' | cargo run --quiet --bin mosh)
           printf '%s\n' "$output"
           grep -q '2' <<< "$output"
+
+  windows:
+    name: Windows C and C++ interoperability
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: compiler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format Rust sources
+        run: cargo fmt --all
+      - name: Run Rust tests
+        run: cargo test --all-targets
+      - name: Build Windows embeddable runtime DLL
+        run: cargo build --lib
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile and run native C consumer with MSVC
+        shell: pwsh
+        run: |
+          cl /nologo /std:c11 /W4 /WX /I include tests/c_abi_smoke.c /link /LIBPATH:target/debug moshc.dll.lib /OUT:c_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\c_abi_smoke.exe
+      - name: Compile and run native C++ consumer with MSVC
+        shell: pwsh
+        run: |
+          cl /nologo /std:c++17 /W4 /WX /I include tests/cpp_abi_smoke.cpp /link /LIBPATH:target/debug moshc.dll.lib /OUT:cpp_abi_smoke.exe
+          $env:PATH = "$PWD\target\debug;$env:PATH"
+          .\cpp_abi_smoke.exe
