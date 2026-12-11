@@ -168,8 +168,22 @@ impl FunctionEmitter {
                     self.next_guard += 1;
                     let is_zero = self.temporary();
                     writeln!(self.body, "  {is_zero} = icmp eq i64 {right}, 0").unwrap();
-                    writeln!(self.body, "  br i1 {is_zero}, label %div_zero{guard}, label %div_ok{guard}").unwrap();
+                    writeln!(self.body, "  br i1 {is_zero}, label %div_zero{guard}, label %div_nonzero{guard}").unwrap();
                     writeln!(self.body, "div_zero{guard}:").unwrap();
+                    self.body.push_str("  call void @llvm.trap()\n  unreachable\n");
+                    writeln!(self.body, "div_nonzero{guard}:").unwrap();
+
+                    // LLVM sdiv/srem are poison for MIN / -1 as well as
+                    // division by zero. Trap explicitly to match checked
+                    // integer arithmetic instead of emitting poison.
+                    let is_min = self.temporary();
+                    writeln!(self.body, "  {is_min} = icmp eq i64 {left}, -9223372036854775808").unwrap();
+                    let is_negative_one = self.temporary();
+                    writeln!(self.body, "  {is_negative_one} = icmp eq i64 {right}, -1").unwrap();
+                    let is_overflow = self.temporary();
+                    writeln!(self.body, "  {is_overflow} = and i1 {is_min}, {is_negative_one}").unwrap();
+                    writeln!(self.body, "  br i1 {is_overflow}, label %div_overflow{guard}, label %div_ok{guard}").unwrap();
+                    writeln!(self.body, "div_overflow{guard}:").unwrap();
                     self.body.push_str("  call void @llvm.trap()\n  unreachable\n");
                     writeln!(self.body, "div_ok{guard}:").unwrap();
                 }
@@ -624,8 +638,12 @@ mod tests {
         assert!(division.contains("call void @llvm.trap()"));
         assert!(division.contains("unreachable"));
         assert!(division.contains("sdiv i64 10, 2"));
+        assert!(division.contains("icmp eq i64 10, -9223372036854775808"));
+        assert!(division.contains("icmp eq i64 2, -1"));
+        assert!(division.contains("div_overflow0:"));
 
         let remainder = lower("return 10 % 3\n").unwrap();
+        assert!(remainder.contains("div_overflow0:"));
         assert!(remainder.contains("icmp eq i64 3, 0"));
         assert!(remainder.contains("srem i64 10, 3"));
     }
