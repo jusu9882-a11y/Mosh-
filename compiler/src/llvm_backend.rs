@@ -167,6 +167,33 @@ impl FunctionEmitter {
                 }
                 Ok(())
             }
+            Stmt::While { condition, body, .. } => {
+                let block = self.next_block;
+                self.next_block += 1;
+                let outer_variables = self.variables.clone();
+
+                writeln!(self.body, "  br label %while_cond{block}").unwrap();
+                writeln!(self.body, "while_cond{block}:").unwrap();
+                let condition = self.emit_condition(condition)?;
+                writeln!(self.body, "  br i1 {condition}, label %while_body{block}, label %while_end{block}").unwrap();
+
+                writeln!(self.body, "while_body{block}:").unwrap();
+                self.variables = outer_variables.clone();
+                self.terminated = false;
+                for statement in body {
+                    self.emit_statement(statement)?;
+                }
+                if !self.terminated {
+                    writeln!(self.body, "  br label %while_cond{block}").unwrap();
+                }
+
+                // The condition-false edge always reaches the exit block, even
+                // when every path through the loop body returns.
+                self.variables = outer_variables;
+                self.terminated = false;
+                writeln!(self.body, "while_end{block}:").unwrap();
+                Ok(())
+            }
             Stmt::Let { name, value: Some(value), .. } => {
                 if self.variables.contains_key(name) {
                     return Err(CodegenError { message: format!("duplicate local '{name}'") });
@@ -217,9 +244,9 @@ impl FunctionEmitter {
 /// Lower a checked Mosh program to LLVM textual IR.
 ///
 /// Supported subset: initialized integer locals, assignments, arithmetic, boolean
-/// and comparison conditions, if/else, expression statements, and return. Loops,
-/// functions, collections, strings, device APIs and unsafe memory operations remain
-/// unsupported until their lowering and runtime ABI are implemented.
+/// and comparison conditions, if/else, while loops, expression statements, and
+/// return. Functions, collections, strings, device APIs and unsafe memory operations
+/// remain unsupported until their lowering and runtime ABI are implemented.
 pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
     let mut function = FunctionEmitter::default();
     for statement in &program.statements {
@@ -272,6 +299,37 @@ mod tests {
 
         let boolean_ir = lower("if true:\n    return 7\nelse:\n    return 8\n").unwrap();
         assert!(boolean_ir.contains("icmp ne i64 1, 0"));
+    }
+
+    #[test]
+    fn lowers_while_loop_with_updated_condition() {
+        let ir = lower("let i = 0\\nwhile i < 3:\\n    i = i + 1\\nreturn i\\n").unwrap();
+        assert!(ir.contains("br label %while_cond0"));
+        assert!(ir.contains("while_cond0:"));
+        assert!(ir.contains("icmp slt i64"));
+        assert!(ir.contains("while_body0:"));
+        assert!(ir.contains("br label %while_cond0"));
+        assert!(ir.contains("while_end0:"));
+    }
+
+    #[test]
+    fn lowers_nested_while_loops_with_unique_labels() {
+        let ir = lower("let i = 0\\nwhile i < 2:\\n    let j = 0\\n    while j < 2:\\n        j = j + 1\\n    i = i + 1\\nreturn i\\n").unwrap();
+        assert!(ir.contains("while_cond0:"));
+        assert!(ir.contains("while_cond1:"));
+        assert!(ir.contains("while_body0:"));
+        assert!(ir.contains("while_body1:"));
+        assert!(ir.contains("while_end0:"));
+        assert!(ir.contains("while_end1:"));
+    }
+
+    #[test]
+    fn lowers_loop_with_returning_body_and_reachable_exit() {
+        let ir = lower("while true:\\n    return 9\\nreturn 0\\n").unwrap();
+        assert!(ir.contains("while_body0:"));
+        assert!(ir.contains("  ret i32"));
+        assert!(ir.contains("while_end0:"));
+        assert!(ir.contains("ret i32 0"));
     }
 
     #[test]
