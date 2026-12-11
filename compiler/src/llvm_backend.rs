@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn lowers_comparisons_as_integer_boolean_values() {
-        let ir = lower("let equal = 4 == 4\\nlet different = 4 != 5\\nlet less = 3 < 4\\nlet less_equal = 4 <= 4\\nlet greater = 5 > 4\\nlet greater_equal = 5 >= 5\\nreturn equal + different + less + less_equal + greater + greater_equal\\n").unwrap();
+        let ir = lower("let equal = 4 == 4\nlet different = 4 != 5\nlet less = 3 < 4\nlet less_equal = 4 <= 4\nlet greater = 5 > 4\nlet greater_equal = 5 >= 5\nreturn equal + different + less + less_equal + greater + greater_equal\n").unwrap();
         assert!(ir.contains("icmp eq i64 4, 4"));
         assert!(ir.contains("icmp ne i64 4, 5"));
         assert!(ir.contains("icmp slt i64 3, 4"));
