@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn lowers_for_loop_over_literal_list() {
-        let ir = lower("let total = 0\\nfor item in [1, 2, 3]:\\n    total = total + item\\nreturn total\\n").unwrap();
+        let ir = lower("let total = 0\nfor item in [1, 2, 3]:\n    total = total + item\nreturn total\n").unwrap();
         assert!(ir.contains("store i64 1, ptr %slot1"));
         assert!(ir.contains("store i64 2, ptr %slot1"));
         assert!(ir.contains("store i64 3, ptr %slot1"));
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn lowers_for_loop_over_tuple_and_restores_loop_scope() {
-        let ir = lower("for item in (4, 5):\\n    let doubled = item * 2\\nreturn 0\\n").unwrap();
+        let ir = lower("for item in (4, 5):\n    let doubled = item * 2\nreturn 0\n").unwrap();
         assert!(ir.contains("store i64 4, ptr %slot0"));
         assert!(ir.contains("store i64 5, ptr %slot0"));
         assert!(ir.contains("%slot2 = alloca i64"));
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn rejects_dynamic_for_loop_iteration() {
-        let error = lower("for item in items:\\n    return item\\n").unwrap_err();
+        let error = lower("for item in items:\n    return item\n").unwrap_err();
         assert!(error.message.contains("dynamic iteration is not implemented"));
     }
 
