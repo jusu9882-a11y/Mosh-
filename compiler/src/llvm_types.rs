@@ -29,9 +29,9 @@ impl NativeType {
             Self::Int => "i64",
             Self::Bool => "i1",
             Self::Float => "double",
-            // Strings are represented as a pointer to UTF-8 bytes. Length and
-            // ownership metadata will be introduced with string runtime ABI.
-            Self::String => "ptr",
+            // Matches RuntimeString and compiler/include/mosh_string.h:
+            // data pointer, byte length, and allocation capacity.
+            Self::String => "{ ptr, i64, i64 }",
         }
     }
 
@@ -68,7 +68,7 @@ mod tests {
         assert_eq!(NativeType::Int.llvm_value_type(), "i64");
         assert_eq!(NativeType::Bool.llvm_value_type(), "i1");
         assert_eq!(NativeType::Float.llvm_value_type(), "double");
-        assert_eq!(NativeType::String.llvm_value_type(), "ptr");
+        assert_eq!(NativeType::String.llvm_value_type(), "{ ptr, i64, i64 }");
         assert_eq!(NativeType::Int.alignment(), 8);
         assert_eq!(NativeType::Bool.alignment(), 1);
         assert_eq!(NativeType::Float.alignment(), 8);
