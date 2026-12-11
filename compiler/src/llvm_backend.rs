@@ -1,4 +1,4 @@
-//! First LLVM IR backend for the integer-only, straight-line Mosh subset.
+//! LLVM IR backend for the initial integer and conditional-control-flow subset.
 //!
 //! This deliberately rejects unsupported AST nodes instead of silently compiling
 //! them with different semantics. The interpreter remains the complete runtime.
@@ -217,9 +217,9 @@ impl FunctionEmitter {
 /// Lower a checked Mosh program to LLVM textual IR.
 ///
 /// Supported subset: initialized integer locals, assignments, arithmetic, boolean
-/// and comparison conditions, if/else, expression statements, and return.
-/// Loops, functions, collections, strings, device APIs and unsafe memory operations
-/// remain unsupported until their lowering and runtime ABI are implemented.
+/// and comparison conditions, if/else, expression statements, and return. Loops,
+/// functions, collections, strings, device APIs and unsafe memory operations remain
+/// unsupported until their lowering and runtime ABI are implemented.
 pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
     let mut function = FunctionEmitter::default();
     for statement in &program.statements {
