@@ -31,7 +31,8 @@ int main(void) {
     assert(mosh_string_new(suffix, sizeof(suffix), &suffix_string) == 0);
     assert(mosh_string_concat(&original, &suffix_string, &joined) == 0);
     const uint8_t expected_joined[] = {
-        'M', 'o', 's', 'h', ' ', ' ', 0xF0, 0x9F, 0xA6, 0x80
+        'M', 'o', 's', 'h', ' ', 0xF0, 0x9F, 0xA6, 0x80,
+        ' ', 0xF0, 0x9F, 0xA6, 0x80
     };
     assert(mosh_string_len(&joined) == sizeof(expected_joined));
     assert(memcmp(mosh_string_data(&joined), expected_joined, sizeof(expected_joined)) == 0);
