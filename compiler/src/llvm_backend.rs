@@ -25,6 +25,7 @@ impl std::error::Error for CodegenError {}
 struct FunctionEmitter {
     body: String,
     variables: HashMap<String, String>,
+    float_variables: HashMap<String, String>,
     next_value: usize,
     next_slot: usize,
     next_guard: usize,
@@ -35,6 +36,52 @@ struct FunctionEmitter {
 }
 
 impl FunctionEmitter {
+    fn is_float_expr(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Float { .. } => true,
+            Expr::Identifier { name, .. } => self.float_variables.contains_key(name),
+            Expr::Unary { operator: TokenKind::Minus, operand, .. } => self.is_float_expr(operand),
+            Expr::Binary { left, right, operator, .. } if matches!(operator, TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash) => self.is_float_expr(left) || self.is_float_expr(right),
+            _ => false,
+        }
+    }
+
+    fn emit_float_expr(&mut self, expr: &Expr) -> Result<String, CodegenError> {
+        match expr {
+            Expr::Float { value, .. } => {
+                let parsed = value.parse::<f64>().map_err(|_| CodegenError { message: format!("invalid floating-point literal '{value}'") })?;
+                if !parsed.is_finite() { return Err(CodegenError { message: "non-finite Float literals are not supported by the LLVM backend".into() }); }
+                Ok(format!("{:e}", parsed))
+            }
+            Expr::Integer { value, .. } => {
+                let parsed = value.parse::<i64>().map_err(|_| CodegenError { message: format!("integer literal '{value}' is outside the i64 range") })?;
+                let converted = self.temporary();
+                writeln!(self.body, "  {converted} = sitofp i64 {parsed} to double").unwrap();
+                Ok(converted)
+            }
+            Expr::Identifier { name, .. } => {
+                let slot = self.float_variables.get(name).cloned().ok_or_else(|| CodegenError { message: format!("unknown Float local '{name}' in LLVM backend") })?;
+                let result = self.temporary();
+                writeln!(self.body, "  {result} = load double, ptr {slot}, align 8").unwrap();
+                Ok(result)
+            }
+            Expr::Unary { operator: TokenKind::Minus, operand, .. } => {
+                let operand = self.emit_float_expr(operand)?;
+                let result = self.temporary();
+                writeln!(self.body, "  {result} = fneg double {operand}").unwrap();
+                Ok(result)
+            }
+            Expr::Binary { left, operator, right, .. } if matches!(operator, TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash) => {
+                let left = self.emit_float_expr(left)?;
+                let right = self.emit_float_expr(right)?;
+                let op = match operator { TokenKind::Plus => "fadd", TokenKind::Minus => "fsub", TokenKind::Star => "fmul", TokenKind::Slash => "fdiv", _ => unreachable!() };
+                let result = self.temporary();
+                writeln!(self.body, "  {result} = {op} double {left}, {right}").unwrap();
+                Ok(result)
+            }
+            _ => Err(CodegenError { message: format!("expression {expr:?} is not supported in Float LLVM expressions") }),
+        }
+    }
     fn temporary(&mut self) -> String {
         let name = format!("%v{}", self.next_value);
         self.next_value += 1;
@@ -332,26 +379,38 @@ impl FunctionEmitter {
                 Ok(())
             }
             Stmt::Let { name, value: Some(value), .. } => {
-                if self.variables.contains_key(name) {
+                if self.variables.contains_key(name) || self.float_variables.contains_key(name) {
                     return Err(CodegenError { message: format!("duplicate local '{name}'") });
                 }
-                let value = self.emit_expr(value)?;
                 let slot = format!("%slot{}", self.next_slot);
                 self.next_slot += 1;
-                writeln!(self.body, "  {slot} = alloca i64, align 8").unwrap();
-                writeln!(self.body, "  store i64 {value}, ptr {slot}, align 8").unwrap();
-                self.variables.insert(name.clone(), slot);
+                if self.is_float_expr(value) {
+                    let rendered = self.emit_float_expr(value)?;
+                    writeln!(self.body, "  {slot} = alloca double, align 8").unwrap();
+                    writeln!(self.body, "  store double {rendered}, ptr {slot}, align 8").unwrap();
+                    self.float_variables.insert(name.clone(), slot);
+                } else {
+                    let rendered = self.emit_expr(value)?;
+                    writeln!(self.body, "  {slot} = alloca i64, align 8").unwrap();
+                    writeln!(self.body, "  store i64 {rendered}, ptr {slot}, align 8").unwrap();
+                    self.variables.insert(name.clone(), slot);
+                }
                 Ok(())
             }
             Stmt::Let { name, value: None, .. } => Err(CodegenError {
                 message: format!("local '{name}' has no initializer"),
             }),
             Stmt::Assign { target: Expr::Identifier { name, .. }, value, .. } => {
-                let slot = self.variables.get(name).cloned().ok_or_else(|| CodegenError {
-                    message: format!("assignment to unknown local '{name}'"),
-                })?;
-                let value = self.emit_expr(value)?;
-                writeln!(self.body, "  store i64 {value}, ptr {slot}, align 8").unwrap();
+                if let Some(slot) = self.float_variables.get(name).cloned() {
+                    if !self.is_float_expr(value) { return Err(CodegenError { message: format!("assignment to Float local '{name}' requires a Float-compatible expression") }); }
+                    let rendered = self.emit_float_expr(value)?;
+                    writeln!(self.body, "  store double {rendered}, ptr {slot}, align 8").unwrap();
+                    return Ok(());
+                }
+                let slot = self.variables.get(name).cloned().ok_or_else(|| CodegenError { message: format!("assignment to unknown local '{name}'") })?;
+                if self.is_float_expr(value) { return Err(CodegenError { message: format!("cannot assign a Float expression to Int local '{name}'") }); }
+                let rendered = self.emit_expr(value)?;
+                writeln!(self.body, "  store i64 {rendered}, ptr {slot}, align 8").unwrap();
                 Ok(())
             }
             Stmt::Expression { expression, .. } => {
@@ -359,13 +418,19 @@ impl FunctionEmitter {
                 Ok(())
             }
             Stmt::Return { value: Some(value), .. } => {
-                let value = self.emit_expr(value)?;
-                if self.return_i32 {
+                if self.is_float_expr(value) {
+                    if !self.return_i32 { return Err(CodegenError { message: "Float returns from user-defined functions are not implemented yet".into() }); }
+                    let rendered = self.emit_float_expr(value)?;
                     let narrowed = self.temporary();
-                    writeln!(self.body, "  {narrowed} = trunc i64 {value} to i32").unwrap();
+                    writeln!(self.body, "  {narrowed} = fptosi double {rendered} to i32").unwrap();
                     writeln!(self.body, "  ret i32 {narrowed}").unwrap();
                 } else {
-                    writeln!(self.body, "  ret i64 {value}").unwrap();
+                    let rendered = self.emit_expr(value)?;
+                    if self.return_i32 {
+                        let narrowed = self.temporary();
+                        writeln!(self.body, "  {narrowed} = trunc i64 {rendered} to i32").unwrap();
+                        writeln!(self.body, "  ret i32 {narrowed}").unwrap();
+                    } else { writeln!(self.body, "  ret i64 {rendered}").unwrap(); }
                 }
                 self.terminated = true;
                 Ok(())
@@ -478,6 +543,27 @@ mod tests {
         let tokens = lexer::tokenize(source).unwrap();
         let program = parser::parse(&tokens).unwrap();
         emit_module(&program)
+    }
+
+
+    #[test]
+    fn lowers_float_literals_locals_arithmetic_and_assignments() {
+        let ir = lower("let first = 1.5\\nlet second = first + 2\\nsecond = second * 3.0\\nreturn second\\n").unwrap();
+        assert!(ir.contains("alloca double, align 8"));
+        assert!(ir.contains("store double"));
+        assert!(ir.contains("load double"));
+        assert!(ir.contains("sitofp i64 2 to double"));
+        assert!(ir.contains("fadd double"));
+        assert!(ir.contains("fmul double"));
+        assert!(ir.contains("fptosi double"));
+    }
+
+    #[test]
+    fn rejects_float_to_integer_assignment_and_function_return() {
+        let assignment = lower("let count = 2\\ncount = 1.5\\n").unwrap_err();
+        assert!(assignment.message.contains("cannot assign a Float expression"));
+        let function_return = lower("function value() -> Int:\\n    return 2.5\\n").unwrap_err();
+        assert!(function_return.message.contains("Float returns from user-defined functions"));
     }
 
     #[test]
