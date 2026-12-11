@@ -64,6 +64,14 @@ impl FunctionEmitter {
                 writeln!(self.body, "  {result} = sub i64 0, {operand}").unwrap();
                 Ok(result)
             }
+            Expr::Unary { operator: TokenKind::Bang, operand, .. } => {
+                let operand = self.emit_expr(operand)?;
+                let bit = self.temporary();
+                writeln!(self.body, "  {bit} = icmp eq i64 {operand}, 0").unwrap();
+                let result = self.temporary();
+                writeln!(self.body, "  {result} = zext i1 {bit} to i64").unwrap();
+                Ok(result)
+            }
             Expr::Call { callee, arguments, .. } => {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return Err(CodegenError {
@@ -438,6 +446,14 @@ mod tests {
         assert!(ir.contains("icmp sgt i64 5, 4"));
         assert!(ir.contains("icmp sge i64 5, 5"));
         assert_eq!(ir.matches("zext i1").count(), 6);
+    }
+
+    #[test]
+    fn lowers_logical_not_as_zero_test() {
+        let ir = lower("let enabled = !false\\nlet disabled = !true\\nif !false:\\n    return enabled\\nreturn disabled\\n").unwrap();
+        assert!(ir.contains("icmp eq i64 0, 0"));
+        assert!(ir.contains("icmp eq i64 1, 0"));
+        assert_eq!(ir.matches("zext i1").count(), 2);
     }
 
     #[test]
