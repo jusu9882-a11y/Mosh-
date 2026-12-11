@@ -63,7 +63,8 @@ into runtime-owned storage and require the same runtime to destroy it. They are
 ABI building blocks only: the LLVM emitter does not yet generate calls to them,
 and `.mosh` String values are still not natively executable. The matching C
 header is `compiler/include/mosh_string.h`; it defines the `MoshString` layout
-and declarations for all five helpers. C callers must initialize output storage
+and declarations for all seven helpers. Concatenation creates a new owned value;
+equality compares UTF-8 contents. C callers must initialize output storage
 through `mosh_string_new`/`mosh_string_clone`, must not free or modify the
 payload fields directly, and must call `mosh_string_drop` exactly once for each
 successfully initialized value. A borrowed data pointer remains valid only
