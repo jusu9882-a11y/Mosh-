@@ -134,13 +134,13 @@ mod tests {
         // SAFETY: original is live and cloned is uninitialized output storage.
         assert_eq!(unsafe { mosh_string_clone(&original, cloned.as_mut_ptr()) }, 0);
         // SAFETY: successful clone initialized cloned.
-        let cloned = unsafe { cloned.assume_init() };
+        let mut cloned = unsafe { cloned.assume_init() };
         assert_eq!(cloned.as_str(), source);
 
         // SAFETY: both values are live and uniquely owned here.
         unsafe {
             mosh_string_drop(&mut original);
-            mosh_string_drop(&mut { cloned });
+            mosh_string_drop(&mut cloned);
         }
     }
 
