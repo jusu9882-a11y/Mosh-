@@ -57,6 +57,7 @@ mod tests {
         assert_eq!(NativeType::from_mosh_name("bool"), Some(NativeType::Bool));
         assert_eq!(NativeType::from_mosh_name("Float"), Some(NativeType::Float));
         assert_eq!(NativeType::from_mosh_name("f64"), Some(NativeType::Float));
+        assert_eq!(NativeType::from_mosh_name("double"), Some(NativeType::Float));
         assert_eq!(NativeType::from_mosh_name("String"), Some(NativeType::String));
         assert_eq!(NativeType::from_mosh_name("str"), Some(NativeType::String));
         assert_eq!(NativeType::from_mosh_name("Unknown"), None);
