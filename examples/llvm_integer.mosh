@@ -1,0 +1,2 @@
+@ Minimal integer program used to verify Mosh LLVM lowering.
+let answer = 6 * 7
