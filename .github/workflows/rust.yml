@@ -83,3 +83,33 @@ jobs:
           output=$(printf 'mut n = 0\nwhile n < 2:\n    n = n + 1\n\nn\n:quit\n' | cargo run --quiet --bin mosh)
           printf '%s\n' "$output"
           grep -q '2' <<< "$output"
+
+  windows:
+    name: Windows C and C++ interoperability
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: compiler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format Rust sources
+        run: cargo fmt --all -- --check
+      - name: Run Rust tests
+        run: cargo test --all-targets
+      - name: Build Windows embeddable runtime DLL
+        run: cargo build --lib
+      - name: Compile and run native C consumer with MSVC
+        shell: pwsh
+        run: |
+          cl /nologo /std:c11 /W4 /WX /I include tests/c_abi_smoke.c /link /LIBPATH:target/debug moshc.dll.lib /OUT:c_abi_smoke.exe
+          $env:PATH = "$PWD\\target\\debug;$env:PATH"
+          .\\c_abi_smoke.exe
+      - name: Compile and run native C++ consumer with MSVC
+        shell: pwsh
+        run: |
+          cl /nologo /std:c++17 /W4 /WX /I include tests/cpp_abi_smoke.cpp /link /LIBPATH:target/debug moshc.dll.lib /OUT:cpp_abi_smoke.exe
+          $env:PATH = "$PWD\\target\\debug;$env:PATH"
+          .\\cpp_abi_smoke.exe
