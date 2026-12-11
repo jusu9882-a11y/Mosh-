@@ -60,6 +60,24 @@ jobs:
         run: |
           cargo run --bin mosh -- compile ../examples/llvm_short_circuit.mosh target/llvm_short_circuit
           ./target/llvm_short_circuit
+      - name: Verify native signed division and remainder overflow traps
+        shell: bash
+        run: |
+          ulimit -c 0
+          cargo run --bin mosh -- compile ../examples/llvm_division_overflow.mosh target/llvm_division_overflow
+          if ./target/llvm_division_overflow; then
+            echo "signed division overflow did not trap"
+            exit 1
+          else
+            echo "signed division overflow trapped as expected"
+          fi
+          cargo run --bin mosh -- compile ../examples/llvm_remainder_overflow.mosh target/llvm_remainder_overflow
+          if ./target/llvm_remainder_overflow; then
+            echo "signed remainder overflow did not trap"
+            exit 1
+          else
+            echo "signed remainder overflow trapped as expected"
+          fi
       - name: Run Mosh assertion test file
         run: cargo run --bin mosh -- test ../examples/test_assertions.mosh
       - name: Check valid collection types
