@@ -9,6 +9,28 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SENSOR_VALUES: usize = 16;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensorReading {
+    pub sensor_type: i32,
+    pub timestamp_ns: u64,
+    pub accuracy: i32,
+    pub values: Vec<f32>,
+}
+
+impl SensorReading {
+    pub fn new(sensor_type: i32, timestamp_ns: u64, accuracy: i32, values: Vec<f32>) -> Result<Self, SensorEventError> {
+        if sensor_type <= 0 { return Err(SensorEventError::InvalidSensorType); }
+        if values.is_empty() || values.len() > MAX_SENSOR_VALUES { return Err(SensorEventError::InvalidValueCount); }
+        if values.iter().any(|value| !value.is_finite()) { return Err(SensorEventError::NonFiniteValue); }
+        Ok(Self { sensor_type, timestamp_ns, accuracy, values })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorEventError { InvalidSensorType, InvalidValueCount, NonFiniteValue }
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
@@ -96,6 +118,7 @@ pub enum QueueRead<T> {
     Closed,
 }
 
+#[derive(Debug)]
 struct QueueState<T> {
     items: VecDeque<T>,
     closed: bool,
@@ -104,6 +127,7 @@ struct QueueState<T> {
 
 /// A multi-producer, multi-consumer queue with a strict item-count bound.
 /// On overflow the oldest item is discarded, keeping real-time streams current.
+#[derive(Debug)]
 pub struct BoundedQueue<T> {
     capacity: usize,
     state: Mutex<QueueState<T>>,
@@ -235,6 +259,16 @@ mod tests {
     fn empty_open_queue_times_out() {
         let queue = BoundedQueue::<u8>::new(1).unwrap();
         assert_eq!(queue.pop_timeout(Duration::from_millis(1)), QueueRead::Timeout);
+    }
+
+    #[test]
+    fn closing_queue_wakes_a_blocked_reader() {
+        let queue = Arc::new(BoundedQueue::<u8>::new(1).unwrap());
+        let reader_queue = queue.clone();
+        let reader = std::thread::spawn(move || reader_queue.pop_timeout(Duration::from_secs(30)));
+        std::thread::sleep(Duration::from_millis(10));
+        queue.close();
+        assert_eq!(reader.join().unwrap(), QueueRead::Closed);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::ai::{AiBackend, AiError, AiGenerationRequest, AiRegistry};
 use crate::device::{DeviceRegistry, PermissionState};
-use crate::device_stream::LumaFrame;
+use crate::device_stream::{BoundedQueue, LumaFrame, QueueRead, SensorReading};
 use std::sync::{Arc, Mutex};
 use crate::lexer::{Span, TokenKind};
 use crate::parser::{Expr, Program, Stmt};
@@ -274,6 +274,10 @@ pub struct Interpreter {
     module_registry: ModuleRegistry,
     ai_registry: AiRegistry,
     camera_frame: Arc<Mutex<Option<LumaFrame>>>,
+    sensor_event: Arc<Mutex<Option<SensorReading>>>,
+    sensor_queue: Arc<BoundedQueue<SensorReading>>,
+    /// Filesystem capability root used by std.files; paths are always relative to this directory.
+    fs_root: PathBuf,
 }
 
 
@@ -350,7 +354,21 @@ impl Interpreter {
             module_registry: ModuleRegistry::new(),
             ai_registry: AiRegistry::unsupported(),
             camera_frame: Arc::new(Mutex::new(None)),
+            sensor_event: Arc::new(Mutex::new(None)),
+            sensor_queue: Arc::new(BoundedQueue::new(64).expect("nonzero sensor queue capacity")),
+            fs_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
+    }
+
+    /// Create an interpreter whose std.files operations are confined to `root`.
+    pub fn with_fs_root(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref().canonicalize()?;
+        if !root.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "filesystem root must be a directory"));
+        }
+        let mut interpreter = Self::new();
+        interpreter.fs_root = root;
+        Ok(interpreter)
     }
 
     pub fn with_device_backend(backend: std::sync::Arc<dyn crate::device::DeviceBackend>) -> Self {
@@ -365,12 +383,20 @@ impl Interpreter {
         interpreter
     }
 
-    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>) -> Self {
-        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame }
+    fn with_module_state(cache: Rc<RefCell<HashMap<PathBuf, Rc<RefCell<Interpreter>>>>>, stack: Rc<RefCell<Vec<PathBuf>>>, source_path: PathBuf, device_registry: DeviceRegistry, module_registry: ModuleRegistry, ai_registry: AiRegistry, camera_frame: Arc<Mutex<Option<LumaFrame>>>, sensor_event: Arc<Mutex<Option<SensorReading>>>, sensor_queue: Arc<BoundedQueue<SensorReading>>, fs_root: PathBuf) -> Self {
+        Self { scopes: vec![HashMap::new()], functions: HashMap::new(), return_reference_scopes: Vec::new(), return_mutable_reference_scopes: Vec::new(), output: false, source_path: Some(source_path), module_cache: cache, import_stack: stack, device_registry, module_registry, ai_registry, camera_frame, sensor_event, sensor_queue, fs_root }
+    }
+
+    pub fn set_sensor_queue(&mut self, queue: Arc<BoundedQueue<SensorReading>>) {
+        self.sensor_queue = queue;
     }
 
     pub fn set_camera_frame(&mut self, frame: Option<LumaFrame>) {
         *self.camera_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = frame;
+    }
+
+    pub fn set_sensor_event(&mut self, event: Option<SensorReading>) {
+        *self.sensor_event.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = event;
     }
 
     pub fn set_source_path(&mut self, path: impl AsRef<Path>) {
@@ -399,15 +425,17 @@ impl Interpreter {
 
     fn load_module(&mut self, requested: &str, span: Span) -> Result<Rc<RefCell<Interpreter>>, RuntimeError> {
         let requested_path = Path::new(requested);
-        let candidate = if requested_path.is_absolute() {
-            requested_path.to_path_buf()
-        } else {
-            let base = self.source_path.as_ref().and_then(|p| p.parent()).ok_or_else(|| self.error(
-                "relative imports require execution from a .mosh file; imports are unavailable in the REPL", span))?;
-            base.join(requested_path)
-        };
+        if requested_path.is_absolute() {
+            return Err(self.error("absolute module imports are not allowed inside the filesystem sandbox", span));
+        }
+        let base = self.source_path.as_ref().and_then(|p| p.parent()).ok_or_else(|| self.error(
+            "relative imports require execution from a .mosh file; imports are unavailable in the REPL", span))?;
+        let candidate = base.join(requested_path);
         let canonical = candidate.canonicalize().map_err(|error| self.error(
             &format!("cannot resolve imported module '{}': {error}", candidate.display()), span))?;
+        if !canonical.starts_with(&self.fs_root) {
+            return Err(self.error("imported module resolves outside the filesystem sandbox", span));
+        }
         if let Some(module) = self.module_cache.borrow().get(&canonical).cloned() { return Ok(module); }
         {
             let stack = self.import_stack.borrow();
@@ -417,7 +445,11 @@ impl Interpreter {
                 return Err(self.error(&format!("circular import detected: {}", chain.join(" -> ")), span));
             }
         }
-        let source = fs::read_to_string(&canonical).map_err(|error| self.error(
+        let relative = canonical.strip_prefix(&self.fs_root).map_err(|_| self.error(
+            "imported module resolves outside the filesystem sandbox", span))?;
+        let sandbox = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority()).map_err(|error| self.error(
+            &format!("cannot open filesystem sandbox: {error}"), span))?;
+        let source = sandbox.read_to_string(relative).map_err(|error| self.error(
             &format!("cannot read imported module '{}': {error}", canonical.display()), span))?;
         let tokens = crate::lexer::tokenize(&source).map_err(|error| self.error(
             &format!("{}: {error}", canonical.display()), span))?;
@@ -425,7 +457,7 @@ impl Interpreter {
             &format!("{}: {error}", canonical.display()), span))?;
         self.import_stack.borrow_mut().push(canonical.clone());
         let module = Rc::new(RefCell::new(Interpreter::with_module_state(
-            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.ai_registry.clone(), self.camera_frame.clone())));
+            self.module_cache.clone(), self.import_stack.clone(), canonical.clone(), self.device_registry.clone(), self.module_registry.clone(), self.ai_registry.clone(), self.camera_frame.clone(), self.sensor_event.clone(), self.sensor_queue.clone(), self.fs_root.clone())));
         let execution = module.borrow_mut().execute(&program);
         self.import_stack.borrow_mut().pop();
         execution.map_err(|error| self.error(
@@ -894,7 +926,7 @@ impl Interpreter {
                     Value::WebRoot => Err(self.error(&format!("web has no module '{name}'"), *span)),
                     Value::WebModule(module) => {
                         let allowed: &[&str] = match module.as_str() {
-                            "http" => &["get"],
+                            "http" => &["get", "post"],
                             _ => &[],
                         };
                         if allowed.contains(&name.as_str()) { Ok(Value::WebFunction(module, name.clone())) }
@@ -928,7 +960,7 @@ impl Interpreter {
                         else { Err(self.error(&format!("std.{module} has no function '{name}'"), *span)) }
                     },
                     Value::DeviceModule(module) => {
-                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "list", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above", "threshold_mask", "regions"];
+                        const METHODS: &[&str] = &["is_supported", "is_available", "capabilities", "status", "permission", "request_permission", "read", "volumes", "list", "latest", "next", "frame", "latest_frame", "capture", "pixel", "mean_luma", "min_luma", "max_luma", "histogram", "count_above", "threshold_mask", "regions"];
                         if METHODS.contains(&name.as_str()) {
                             Ok(Value::DeviceFunction(module.clone(), name.clone()))
                         } else {
@@ -1091,6 +1123,37 @@ impl Interpreter {
                 components.push(Value::Dict(Rc::new(RefCell::new(fields))));
             }
             return Ok(Value::List(Rc::new(RefCell::new(components))));
+        }
+        if module == "sensors" && method == "next" {
+            if args.len() != 1 {
+                return Err(self.error("device.sensors.next(timeout_ms) expects exactly one integer argument", span));
+            }
+            let timeout_ms = match &args[0] {
+                Value::Integer(value) if *value >= 0 => *value as u64,
+                Value::Integer(_) => return Err(self.error("sensor timeout cannot be negative", span)),
+                _ => return Err(self.error("sensor timeout must be an integer", span)),
+            };
+            let event = match self.sensor_queue.pop_timeout(Duration::from_millis(timeout_ms)) {
+                QueueRead::Item(event) => event,
+                QueueRead::Timeout | QueueRead::Closed => return Ok(Value::Nil),
+            };
+            let mut fields = HashMap::new();
+            fields.insert("type".into(), Value::Integer(event.sensor_type as i64));
+            fields.insert("timestamp_ns".into(), Value::Integer(i64::try_from(event.timestamp_ns).map_err(|_| self.error("sensor timestamp exceeds Mosh integer range", span))?));
+            fields.insert("accuracy".into(), Value::Integer(event.accuracy as i64));
+            fields.insert("values".into(), Value::List(Rc::new(RefCell::new(event.values.into_iter().map(|value| Value::Float(value as f64)).collect()))));
+            return Ok(Value::Dict(Rc::new(RefCell::new(fields))));
+        }
+        if module == "sensors" && method == "latest" {
+            if !args.is_empty() { return Err(self.error("device.sensors.latest() expects no arguments", span)); }
+            let event = self.sensor_event.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+                .ok_or_else(|| self.error("no live sensor event is available; attach, start, and poll an Android sensor first", span))?;
+            let mut fields = HashMap::new();
+            fields.insert("type".into(), Value::Integer(event.sensor_type as i64));
+            fields.insert("timestamp_ns".into(), Value::Integer(i64::try_from(event.timestamp_ns).map_err(|_| self.error("sensor timestamp exceeds Mosh integer range", span))?));
+            fields.insert("accuracy".into(), Value::Integer(event.accuracy as i64));
+            fields.insert("values".into(), Value::List(Rc::new(RefCell::new(event.values.into_iter().map(|value| Value::Float(value as f64)).collect()))));
+            return Ok(Value::Dict(Rc::new(RefCell::new(fields))));
         }
         if module == "sensors" && method == "list" {
             if !args.is_empty() { return Err(self.error("device.sensors.list() expects no arguments", span)); }
@@ -1525,26 +1588,45 @@ impl Interpreter {
             "read_text" => {
                 if args.len() != 1 { return Err(self.error("read_text() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("read_text() path must be a string", span)); };
-                fs::read_to_string(path).map(Value::String).map_err(|e| self.error(&format!("read_text() failed for '{path}': {e}"), span))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                dir.read_to_string(&sandbox_path).map(Value::String)
+                    .map_err(|e| self.error(&format!("read_text() failed for '{path}': {e}"), span))
             }
             "write_text" | "append_text" => {
                 if args.len() != 2 { return Err(self.error("write_text()/append_text() expect a path and text", span)); }
                 let (Value::String(path), Value::String(contents)) = (&args[0], &args[1]) else { return Err(self.error("file path and contents must be strings", span)); };
-                let result = if name == "write_text" { fs::write(path, contents) } else {
-                    use std::fs::OpenOptions;
-                    OpenOptions::new().create(true).append(true).open(path).and_then(|mut file| file.write_all(contents.as_bytes()))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let result = if name == "write_text" { dir.write(&sandbox_path, contents.as_bytes()) } else {
+                    let mut options = cap_std::fs::OpenOptions::new();
+                    options.create(true).append(true).write(true);
+                    dir.open_with(&sandbox_path, &options).and_then(|mut file| file.write_all(contents.as_bytes()))
                 };
                 result.map(|_| Value::Nil).map_err(|e| self.error(&format!("{name}() failed for '{path}': {e}"), span))
             }
             "file_exists" => {
                 if args.len() != 1 { return Err(self.error("file_exists() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("file_exists() path must be a string", span)); };
-                Ok(Value::Boolean(std::path::Path::new(path).exists()))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                match dir.metadata(&sandbox_path) {
+                    Ok(_) => Ok(Value::Boolean(true)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Boolean(false)),
+                    Err(error) => Err(self.error(&format!("file_exists() failed for '{path}': {error}"), span)),
+                }
             }
             "create_dir" => {
                 if args.len() != 1 { return Err(self.error("create_dir() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("create_dir() path must be a string", span)); };
-                fs::create_dir_all(path).map(|_| Value::Nil).map_err(|e| self.error(&format!("create_dir() failed for '{path}': {e}"), span))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                dir.create_dir_all(&sandbox_path).map(|_| Value::Nil)
+                    .map_err(|e| self.error(&format!("create_dir() failed for '{path}': {e}"), span))
             }
             "path_join" => {
                 if args.is_empty() { return Err(self.error("path_join() expects at least one path string", span)); }
@@ -1558,22 +1640,34 @@ impl Interpreter {
             "is_file" | "is_dir" => {
                 if args.len() != 1 { return Err(self.error(&format!("{name}() expects one path string"), span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error(&format!("{name}() path must be a string"), span)); };
-                let metadata = fs::metadata(path);
-                Ok(Value::Boolean(metadata.is_ok_and(|m| if name == "is_file" { m.is_file() } else { m.is_dir() })))
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                match dir.metadata(&sandbox_path) {
+                    Ok(metadata) => Ok(Value::Boolean(if name == "is_file" { metadata.is_file() } else { metadata.is_dir() })),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Boolean(false)),
+                    Err(error) => Err(self.error(&format!("{name}() failed for '{path}': {error}"), span)),
+                }
             }
             "file_size" => {
                 if args.len() != 1 { return Err(self.error("file_size() expects one path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("file_size() path must be a string", span)); };
-                let size = fs::metadata(path).and_then(|m| {
-                    if !m.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "path is not a file")); }
-                    i64::try_from(m.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file is too large"))
-                }).map_err(|e| self.error(&format!("file_size() failed for '{path}': {e}"), span))?;
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let metadata = dir.metadata(&sandbox_path)
+                    .map_err(|e| self.error(&format!("file_size() failed for '{path}': {e}"), span))?;
+                if !metadata.is_file() { return Err(self.error("file_size() path is not a file", span)); }
+                let size = i64::try_from(metadata.len()).map_err(|_| self.error("file is too large", span))?;
                 Ok(Value::Integer(size))
             }
             "list_dir" => {
                 if args.len() != 1 { return Err(self.error("list_dir() expects one directory path string", span)); }
                 let Value::String(path) = &args[0] else { return Err(self.error("list_dir() path must be a string", span)); };
-                let entries = fs::read_dir(path).map_err(|e| self.error(&format!("list_dir() failed for '{path}': {e}"), span))?;
+                let sandbox_path = self.sandboxed_file_path(path, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let entries = dir.read_dir(&sandbox_path).map_err(|e| self.error(&format!("list_dir() failed for '{path}': {e}"), span))?;
                 let mut names = entries.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
                     .collect::<Result<Vec<_>, _>>().map_err(|e| self.error(&format!("list_dir() failed for '{path}': {e}"), span))?;
                 names.sort();
@@ -1908,31 +2002,144 @@ impl Interpreter {
 
     fn call_web(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match (module, name) {
-            ("http", "get") => {
-                if !(1..=2).contains(&args.len()) { return Err(self.error("web.http.get() expects a URL and optional timeout milliseconds", span)); }
-                let Value::String(url) = &args[0] else { return Err(self.error("web.http.get() URL must be a string", span)); };
-                let timeout_ms = match args.get(1) {
-                    None => 10_000,
-                    Some(Value::Integer(value)) => *value,
-                    Some(_) => return Err(self.error("web.http.get() timeout must be an integer", span)),
+            ("http", "get") | ("http", "post") => {
+                let is_post = name == "post";
+                let expected_min = if is_post { 2 } else { 1 };
+                let expected_max = if is_post { 4 } else { 3 };
+                if args.len() < expected_min || args.len() > expected_max {
+                    let signature = if is_post {
+                        "web.http.post() expects a URL, UTF-8 body, optional timeout milliseconds, and optional headers dictionary"
+                    } else {
+                        "web.http.get() expects a URL, optional timeout milliseconds, and optional headers dictionary"
+                    };
+                    return Err(self.error(signature, span));
+                }
+                let Value::String(initial_url) = &args[0] else {
+                    return Err(self.error("HTTP URL must be a string", span));
+                };
+                let mut method = if is_post { "POST" } else { "GET" };
+                let mut body = if is_post {
+                    let Value::String(body) = &args[1] else {
+                        return Err(self.error("web.http.post() body must be a string", span));
+                    };
+                    body.clone()
+                } else { String::new() };
+                let timeout_index = if is_post { 2 } else { 1 };
+                let (timeout_ms, headers_index) = match args.get(timeout_index) {
+                    None => (10_000, timeout_index + 1),
+                    Some(Value::Integer(value)) => (*value, timeout_index + 1),
+                    Some(Value::Dict(_)) => {
+                        if args.len() != timeout_index + 1 {
+                            return Err(self.error("unexpected argument after HTTP headers dictionary", span));
+                        }
+                        (10_000, timeout_index)
+                    }
+                    Some(_) => return Err(self.error("HTTP timeout must be an integer or headers must be a dictionary", span)),
                 };
                 if !(1..=60_000).contains(&timeout_ms) {
-                    return Err(self.error("web.http.get() timeout must be between 1 and 60000 milliseconds", span));
+                    return Err(self.error("HTTP timeout must be between 1 and 60000 milliseconds", span));
                 }
-                let (host, port, host_header, target) = parse_http_url(url).map_err(|message| {
-                    let code = if message.contains("HTTPS") { RuntimeErrorCode::HttpTlsUnavailable } else { RuntimeErrorCode::Network };
-                    self.error_with_code(code, &message, span)
-                })?;
-                let request = format!(
-                    "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-                );
-                let response = self.call_net("tcp", "request", vec![
-                    Value::String(format!("{host}:{port}")),
-                    Value::String(request),
-                    Value::Integer(timeout_ms),
-                ], span)?;
-                let Value::String(response) = response else { return Err(self.error("HTTP transport returned a non-text response", span)); };
-                parse_http_response(&response).map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))
+                let mut custom_headers: HashMap<String, (String, String)> = HashMap::new();
+                if let Some(value) = args.get(headers_index) {
+                    let Value::Dict(entries) = value else {
+                        return Err(self.error("HTTP headers must be a dictionary of string names to string values", span));
+                    };
+                    for (raw_name, raw_value) in entries.borrow().iter() {
+                        let Value::String(header_value) = raw_value else {
+                            return Err(self.error("HTTP header values must be strings", span));
+                        };
+                        if raw_name.is_empty() || !raw_name.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~".contains(&byte) || byte == 0x60
+                        }) {
+                            return Err(self.error("HTTP header name is invalid", span));
+                        }
+                        if header_value.bytes().any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f) {
+                            return Err(self.error("HTTP header value contains a forbidden control character", span));
+                        }
+                        let normalized = raw_name.to_ascii_lowercase();
+                        if matches!(normalized.as_str(), "host" | "content-length" | "transfer-encoding" | "connection" | "user-agent" | "accept") {
+                            return Err(self.error(&format!("HTTP header '{raw_name}' is managed by the Mosh runtime"), span));
+                        }
+                        if custom_headers.contains_key(&normalized) {
+                            return Err(self.error(&format!("duplicate HTTP request header '{raw_name}' (header names are case-insensitive)"), span));
+                        }
+                        custom_headers.insert(normalized, (raw_name.clone(), header_value.clone()));
+                    }
+                }
+                let timeout = Duration::from_millis(timeout_ms as u64);
+                let mut url = initial_url.clone();
+                let (initial_host, initial_port, _, _, initial_tls) = parse_http_url(&url)
+                    .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                for redirect_count in 0..=5 {
+                    let (host, port, host_header, target, use_tls) = parse_http_url(&url)
+                        .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                    let same_origin = host.eq_ignore_ascii_case(&initial_host) && port == initial_port && use_tls == initial_tls;
+                    let mut request = format!(
+                        "{method} {target} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mosh/0.1\r\nAccept: */*\r\nConnection: close\r\n"
+                    );
+                    if method == "POST" {
+                        if !custom_headers.contains_key("content-type") {
+                            request.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+                        }
+                        request.push_str(&format!("Content-Length: {}\r\n", body.as_bytes().len()));
+                    }
+                    let mut header_names: Vec<_> = custom_headers.keys().collect();
+                    header_names.sort();
+                    for key in header_names {
+                        if !same_origin && matches!(key.as_str(), "authorization" | "cookie" | "proxy-authorization") {
+                            continue;
+                        }
+                        let (display_name, value) = &custom_headers[key];
+                        request.push_str(display_name);
+                        request.push_str(": ");
+                        request.push_str(value);
+                        request.push_str("\r\n");
+                    }
+                    request.push_str("\r\n");
+                    request.push_str(&body);
+                    let response = if use_tls {
+                        tls_http_request(&host, port, &request, timeout)
+                            .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?
+                    } else {
+                        let response = self.call_net("tcp", "request", vec![
+                            Value::String(format!("{host}:{port}")),
+                            Value::String(request),
+                            Value::Integer(timeout_ms),
+                        ], span)?;
+                        let Value::String(response) = response else {
+                            return Err(self.error("HTTP transport returned a non-text response", span));
+                        };
+                        response
+                    };
+                    let parsed = parse_http_response(&response)
+                        .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                    let redirect = if let Value::Dict(result) = &parsed {
+                        let result = result.borrow();
+                        let status = match result.get("status") { Some(Value::Integer(status)) => *status, _ => 0 };
+                        let location = match result.get("headers") {
+                            Some(Value::Dict(headers)) => match headers.borrow().get("location") {
+                                Some(Value::String(location)) => Some(location.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if matches!(status, 301 | 302 | 303 | 307 | 308) { Some((status, location)) } else { None }
+                    } else { None };
+                    if let Some((status, Some(location))) = redirect {
+                        if redirect_count == 5 {
+                            return Err(self.error_with_code(RuntimeErrorCode::Network, "HTTP redirect limit exceeded (maximum 5)", span));
+                        }
+                        if method == "POST" && matches!(status, 301 | 302 | 303) {
+                            method = "GET";
+                            body.clear();
+                        }
+                        url = resolve_http_redirect(&url, &location)
+                            .map_err(|message| self.error_with_code(RuntimeErrorCode::Network, &message, span))?;
+                        continue;
+                    }
+                    return Ok(parsed);
+                }
+                Err(self.error_with_code(RuntimeErrorCode::Network, "HTTP redirect limit exceeded (maximum 5)", span))
             }
             _ => Err(self.error(&format!("unknown web function web.{module}.{name}"), span)),
         }
@@ -2004,6 +2211,17 @@ impl Interpreter {
         }
     }
 
+    fn sandboxed_file_path(&self, raw: &str, span: Span) -> Result<PathBuf, RuntimeError> {
+        let path = Path::new(raw);
+        if path.as_os_str().is_empty()
+            || path.is_absolute()
+            || path.components().any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+        {
+            return Err(self.error("std.files paths must be non-empty relative paths that do not escape the filesystem sandbox", span));
+        }
+        Ok(path.to_path_buf())
+    }
+
     fn call_std_io(&self, module: &str, name: &str, args: Vec<Value>, span: Span) -> Result<Value, RuntimeError> {
         match (module, name) {
             ("json", "encode" | "stringify") => {
@@ -2070,44 +2288,79 @@ impl Interpreter {
                     "stem" => Ok(path.file_stem().map(|v| Value::String(v.to_string_lossy().into_owned())).unwrap_or(Value::Nil)),
                     "parent" => Ok(path.parent().map(|v| Value::String(v.to_string_lossy().into_owned())).unwrap_or(Value::Nil)),
                     "is_absolute" => Ok(Value::Boolean(path.is_absolute())),
-                    "is_file" => Ok(Value::Boolean(path.is_file())),
-                    _ => Ok(Value::Boolean(path.is_dir())),
+                    "is_file" | "is_dir" => {
+                        let sandbox_path = self.sandboxed_file_path(raw, span)?;
+                        let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                            .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                        match dir.metadata(&sandbox_path) {
+                            Ok(metadata) if name == "is_file" => Ok(Value::Boolean(metadata.is_file())),
+                            Ok(metadata) => Ok(Value::Boolean(metadata.is_dir())),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Boolean(false)),
+                            Err(error) => Err(self.error(&format!("cannot inspect path '{}': {error}", raw), span)),
+                        }
+                    }
+                    _ => unreachable!("path operation is covered by the match"),
                 }
             }
             ("files", "read_text") => {
                 if args.len() != 1 { return Err(self.error("std.files.read_text() expects one path", span)); }
-                let Value::String(path) = &args[0] else { return Err(self.error("std.files.read_text() path must be a string", span)); };
-                fs::read_to_string(path).map(Value::String).map_err(|e| self.error(&format!("cannot read text file '{}': {e}", path), span))
+                let Value::String(raw) = &args[0] else { return Err(self.error("std.files.read_text() path must be a string", span)); };
+                let path = self.sandboxed_file_path(raw, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                dir.read_to_string(&path).map(Value::String).map_err(|e| self.error(&format!("cannot read text file '{}': {e}", raw), span))
             }
             ("files", "write_text" | "append_text") => {
                 if args.len() != 2 { return Err(self.error(&format!("std.files.{name}() expects a path and text"), span)); }
-                let (Value::String(path), Value::String(contents)) = (&args[0], &args[1]) else { return Err(self.error(&format!("std.files.{name}() arguments must both be strings"), span)); };
-                let result = if name == "write_text" { fs::write(path, contents) } else {
-                    use std::io::Write as _;
-                    fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut file| file.write_all(contents.as_bytes()))
+                let (Value::String(raw), Value::String(contents)) = (&args[0], &args[1]) else { return Err(self.error(&format!("std.files.{name}() arguments must both be strings"), span)); };
+                let path = self.sandboxed_file_path(raw, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let result = if name == "write_text" {
+                    dir.write(&path, contents.as_bytes())
+                } else {
+                    let mut options = cap_std::fs::OpenOptions::new();
+                    options.write(true).append(true).create(true);
+                    dir.open_with(&path, &options).and_then(|mut file| file.write_all(contents.as_bytes()))
                 };
-                result.map(|_| Value::Nil).map_err(|e| self.error(&format!("cannot {name} '{}': {e}", path), span))
+                result.map(|_| Value::Nil).map_err(|e| self.error(&format!("cannot {name} '{}': {e}", raw), span))
             }
             ("files", "exists" | "is_file" | "is_dir") => {
                 if args.len() != 1 { return Err(self.error(&format!("std.files.{name}() expects one path"), span)); }
-                let Value::String(path) = &args[0] else { return Err(self.error(&format!("std.files.{name}() path must be a string"), span)); };
-                let path = Path::new(path);
-                Ok(Value::Boolean(match name { "exists" => path.exists(), "is_file" => path.is_file(), _ => path.is_dir() }))
+                let Value::String(raw) = &args[0] else { return Err(self.error(&format!("std.files.{name}() path must be a string"), span)); };
+                let path = self.sandboxed_file_path(raw, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let result = match dir.metadata(&path) {
+                    Ok(metadata) => match name { "exists" => true, "is_file" => metadata.is_file(), _ => metadata.is_dir() },
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(self.error(&format!("cannot inspect '{}': {error}", raw), span)),
+                };
+                Ok(Value::Boolean(result))
             }
             ("files", "file_size") => {
                 if args.len() != 1 { return Err(self.error("std.files.file_size() expects one path", span)); }
-                let Value::String(path) = &args[0] else { return Err(self.error("std.files.file_size() path must be a string", span)); };
-                fs::metadata(path).map(|m| Value::Integer(m.len().min(i64::MAX as u64) as i64)).map_err(|e| self.error(&format!("cannot inspect file '{}': {e}", path), span))
+                let Value::String(raw) = &args[0] else { return Err(self.error("std.files.file_size() path must be a string", span)); };
+                let path = self.sandboxed_file_path(raw, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                dir.metadata(&path).map(|m| Value::Integer(m.len().min(i64::MAX as u64) as i64)).map_err(|e| self.error(&format!("cannot inspect file '{}': {e}", raw), span))
             }
             ("files", "create_dir") => {
                 if args.len() != 1 { return Err(self.error("std.files.create_dir() expects one path", span)); }
-                let Value::String(path) = &args[0] else { return Err(self.error("std.files.create_dir() path must be a string", span)); };
-                fs::create_dir_all(path).map(|_| Value::Nil).map_err(|e| self.error(&format!("cannot create directory '{}': {e}", path), span))
+                let Value::String(raw) = &args[0] else { return Err(self.error("std.files.create_dir() path must be a string", span)); };
+                let path = self.sandboxed_file_path(raw, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                dir.create_dir_all(&path).map(|_| Value::Nil).map_err(|e| self.error(&format!("cannot create directory '{}': {e}", raw), span))
             }
             ("files", "list_dir") => {
                 if args.len() != 1 { return Err(self.error("std.files.list_dir() expects one directory path", span)); }
-                let Value::String(path) = &args[0] else { return Err(self.error("std.files.list_dir() path must be a string", span)); };
-                let entries = fs::read_dir(path).map_err(|e| self.error(&format!("cannot list directory '{}': {e}", path), span))?;
+                let Value::String(raw) = &args[0] else { return Err(self.error("std.files.list_dir() path must be a string", span)); };
+                let path = self.sandboxed_file_path(raw, span)?;
+                let dir = cap_std::fs::Dir::open_ambient_dir(&self.fs_root, cap_std::ambient_authority())
+                    .map_err(|e| self.error(&format!("cannot open filesystem sandbox: {e}"), span))?;
+                let entries = dir.read_dir(&path).map_err(|e| self.error(&format!("cannot list directory '{}': {e}", raw), span))?;
                 let mut names = entries.map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()).map_err(|e| self.error(&format!("cannot read directory entry: {e}"), span))).collect::<Result<Vec<_>, _>>()?;
                 names.sort();
                 Ok(Value::List(Rc::new(RefCell::new(names.into_iter().map(Value::String).collect()))))
@@ -2118,49 +2371,174 @@ impl Interpreter {
 }
 
 
-fn parse_http_url(url: &str) -> Result<(String, u16, String, String), String> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| {
-        if url.starts_with("https://") {
-            "HTTPS is not available in this build; web.http.get() currently supports plain HTTP only".to_owned()
-        } else {
-            "web.http.get() requires an http:// URL".to_owned()
+fn resolve_http_redirect(base_url: &str, location: &str) -> Result<String, String> {
+    let location = location.trim();
+    if location.is_empty() || location.chars().any(|character| character.is_ascii_control() || character.is_ascii_whitespace()) {
+        return Err("HTTP redirect contains an invalid Location value".into());
+    }
+    let (base_host, _base_port, base_host_header, base_target, use_tls) = parse_http_url(base_url)?;
+    let scheme = if use_tls { "https" } else { "http" };
+    let origin = format!("{scheme}://{base_host_header}");
+    let location = location.split('#').next().unwrap_or("");
+    if location.starts_with("http://") || location.starts_with("https://") {
+        parse_http_url(location)?;
+        return Ok(location.to_owned());
+    }
+    if location.starts_with("//") {
+        let absolute = format!("{scheme}:{location}");
+        parse_http_url(&absolute)?;
+        return Ok(absolute);
+    }
+    let base_path = base_target.split('?').next().unwrap_or("/");
+    let target = if location.starts_with('/') {
+        location.to_owned()
+    } else if location.starts_with('?') {
+        format!("{base_path}{location}")
+    } else {
+        let directory = base_path.rsplit_once('/').map(|(directory, _)| directory).unwrap_or("");
+        format!("{directory}/{location}")
+    };
+    let (path, query) = target.split_once('?').map(|(path, query)| (path, Some(query))).unwrap_or((&target, None));
+    let trailing_slash = path.ends_with('/');
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => { segments.pop(); }
+            value => segments.push(value),
         }
-    })?;
+    }
+    let mut normalized = format!("/{}", segments.join("/"));
+    if trailing_slash && !normalized.ends_with('/') { normalized.push('/'); }
+    if let Some(query) = query { normalized.push('?'); normalized.push_str(query); }
+    let absolute = format!("{origin}{normalized}");
+    let _ = base_host;
+    parse_http_url(&absolute)?;
+    Ok(absolute)
+}
+
+fn parse_http_url(url: &str) -> Result<(String, u16, String, String, bool), String> {
+    let (rest, use_tls) = if let Some(rest) = url.strip_prefix("http://") {
+        (rest, false)
+    } else if let Some(rest) = url.strip_prefix("https://") {
+        (rest, true)
+    } else {
+        return Err("web.http.get() requires an http:// or https:// URL".into());
+    };
     let authority_end = rest.find(|character| character == '/' || character == '?' || character == '#').unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    if authority.is_empty() || authority.contains('@') || authority.contains('\r') || authority.contains('\n') {
+    if authority.is_empty()
+        || authority.contains('@')
+        || !authority.is_ascii()
+        || authority.chars().any(|character| character.is_ascii_whitespace() || character.is_ascii_control())
+    {
         return Err("HTTP URL contains an invalid authority".into());
     }
     let (host, port) = if authority.starts_with('[') {
         let close = authority.find(']').ok_or("HTTP URL has an unterminated IPv6 host")?;
-        let host = &authority[..=close];
+        let literal = &authority[1..close];
+        literal.parse::<std::net::Ipv6Addr>().map_err(|_| "HTTP URL contains an invalid IPv6 host")?;
         let suffix = &authority[close + 1..];
-        let port = if suffix.is_empty() { 80 } else {
+        let port = if suffix.is_empty() { if use_tls { 443 } else { 80 } } else {
             suffix.strip_prefix(':').ok_or("HTTP URL has an invalid IPv6 port")?
                 .parse::<u16>().map_err(|_| "HTTP URL port is invalid")?
         };
-        (host.to_owned(), port)
-    } else if let Some((host, raw_port)) = authority.rsplit_once(':') {
-        if raw_port.is_empty() || !raw_port.chars().all(|character| character.is_ascii_digit()) {
-            return Err("HTTP URL port is invalid".into());
-        }
-        (host.to_owned(), raw_port.parse::<u16>().map_err(|_| "HTTP URL port is invalid")?)
+        (authority[..=close].to_owned(), port)
     } else {
-        (authority.to_owned(), 80)
+        if authority.matches(':').count() > 1 {
+            return Err("IPv6 addresses in HTTP URLs must be enclosed in brackets".into());
+        }
+        let (host, port) = if let Some((host, raw_port)) = authority.rsplit_once(':') {
+            if raw_port.is_empty() || !raw_port.chars().all(|character| character.is_ascii_digit()) {
+                return Err("HTTP URL port is invalid".into());
+            }
+            (host, raw_port.parse::<u16>().map_err(|_| "HTTP URL port is invalid")?)
+        } else {
+            (authority, if use_tls { 443 } else { 80 })
+        };
+        if host.is_empty()
+            || !host.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+            || host.split('.').any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+        {
+            return Err("HTTP URL contains an invalid host name".into());
+        }
+        (host.to_owned(), port)
     };
-    if host.is_empty() || port == 0 {
-        return Err("HTTP URL requires a host and a port between 1 and 65535".into());
+    if port == 0 {
+        return Err("HTTP URL requires a port between 1 and 65535".into());
     }
     let suffix = &rest[authority_end..];
     let suffix = suffix.split('#').next().unwrap_or("");
     let target = if suffix.is_empty() { "/".to_owned() }
         else if suffix.starts_with('?') { format!("/{suffix}") }
         else { suffix.to_owned() };
-    if target.contains('\r') || target.contains('\n') {
-        return Err("HTTP request target contains invalid line breaks".into());
+    if target.chars().any(|character| character.is_ascii_control() || character.is_ascii_whitespace()) {
+        return Err("HTTP request target contains invalid whitespace or control characters".into());
     }
-    let host_header = if port == 80 { host.clone() } else { format!("{host}:{port}") };
-    Ok((host, port, host_header, target))
+    let default_port = if use_tls { 443 } else { 80 };
+    let host_header = if port == default_port { host.clone() } else { format!("{host}:{port}") };
+    Ok((host, port, host_header, target, use_tls))
+}
+
+fn tls_http_request(host: &str, port: u16, request: &str, timeout: Duration) -> Result<String, String> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    tls_http_request_with_roots(host, port, request, timeout, roots)
+}
+
+fn tls_http_request_with_roots(
+    host: &str,
+    port: u16,
+    request: &str,
+    timeout: Duration,
+    roots: rustls::RootCertStore,
+) -> Result<String, String> {
+    use rustls::pki_types::ServerName;
+    use rustls::{ClientConfig, ClientConnection, StreamOwned};
+    let server_host = host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host);
+    let server_name = if let Ok(address) = server_host.parse::<std::net::IpAddr>() {
+        ServerName::IpAddress(address.into())
+    } else {
+        ServerName::try_from(server_host.to_owned()).map_err(|error| format!("invalid TLS server name: {error}"))?
+    };
+    let config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let addresses = (server_host, port).to_socket_addrs()
+        .map_err(|error| format!("cannot resolve HTTPS host '{server_host}': {error}"))?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() {
+        return Err(format!("HTTPS host '{server_host}' resolved to no endpoints"));
+    }
+    let mut last_error = None;
+    for endpoint in addresses {
+        let stream = match TcpStream::connect_timeout(&endpoint, timeout) {
+            Ok(stream) => stream,
+            Err(error) => { last_error = Some(error); continue; }
+        };
+        stream.set_read_timeout(Some(timeout)).map_err(|error| format!("cannot set TLS read timeout: {error}"))?;
+        stream.set_write_timeout(Some(timeout)).map_err(|error| format!("cannot set TLS write timeout: {error}"))?;
+        let connection = ClientConnection::new(Arc::new(config.clone()), server_name.clone())
+            .map_err(|error| format!("TLS connection setup failed: {error}"))?;
+        let mut tls = StreamOwned::new(connection, stream);
+        tls.write_all(request.as_bytes()).map_err(|error| format!("HTTPS request write failed: {error}"))?;
+        tls.flush().map_err(|error| format!("HTTPS request flush failed: {error}"))?;
+        let mut response = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match tls.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    if response.len().saturating_add(count) > 8 * 1024 * 1024 {
+                        return Err("HTTPS response exceeds the 8 MiB safety limit".into());
+                    }
+                    response.extend_from_slice(&buffer[..count]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(error) => return Err(format!("HTTPS response read failed: {error}")),
+            }
+        }
+        return String::from_utf8(response).map_err(|error| format!("HTTPS response is not valid UTF-8: {error}"));
+    }
+    let error = last_error.map(|error| error.to_string()).unwrap_or_else(|| "no HTTPS endpoint succeeded".into());
+    Err(format!("HTTPS connection to '{server_host}:{port}' failed: {error}"))
 }
 
 fn decode_chunked_body(body: &[u8]) -> Result<Vec<u8>, String> {
@@ -2173,14 +2551,35 @@ fn decode_chunked_body(body: &[u8]) -> Result<Vec<u8>, String> {
         let size_text = size_text.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_text, 16).map_err(|_| "malformed chunk size")?;
         cursor = line_end + 2;
-        if size == 0 { return Ok(output); }
+        if size == 0 {
+            if body[cursor..].starts_with(b"\r\n") {
+                if cursor + 2 != body.len() {
+                    return Err("unexpected bytes after final chunk".into());
+                }
+                return Ok(output);
+            }
+            let trailer_length = body[cursor..].windows(4).position(|window| window == b"\r\n\r\n")
+                .ok_or("malformed chunked HTTP body: unterminated trailer section")?;
+            let trailer_end = cursor.checked_add(trailer_length).ok_or("chunked HTTP trailer length overflow")?;
+            let trailers = std::str::from_utf8(&body[cursor..trailer_end]).map_err(|_| "malformed chunked HTTP trailer encoding")?;
+            for line in trailers.split("\r\n") {
+                if line.split_once(':').is_none_or(|(name, _)| name.trim().is_empty()) {
+                    return Err("malformed chunked HTTP trailer field".into());
+                }
+            }
+            if trailer_end + 4 != body.len() {
+                return Err("unexpected bytes after final chunk".into());
+            }
+            return Ok(output);
+        }
         let end = cursor.checked_add(size).ok_or("chunked HTTP body size overflow")?;
-        if end + 2 > body.len() || &body[end..end + 2] != b"\r\n" {
+        let framed_end = end.checked_add(2).ok_or("chunked HTTP body framing overflow")?;
+        if framed_end > body.len() || &body[end..framed_end] != b"\r\n" {
             return Err("truncated chunked HTTP body".into());
         }
         output.extend_from_slice(&body[cursor..end]);
         if output.len() > 8 * 1024 * 1024 { return Err("HTTP body exceeds the 8 MiB safety limit".into()); }
-        cursor = end + 2;
+        cursor = framed_end;
     }
 }
 
@@ -2192,24 +2591,48 @@ fn parse_http_response(response: &str) -> Result<Value, String> {
     let status_line = lines.next().ok_or("malformed HTTP response: missing status line")?;
     let mut status_parts = status_line.split_whitespace();
     let version = status_parts.next().unwrap_or("");
-    if !version.starts_with("HTTP/1.") { return Err("unsupported HTTP response version".into()); }
-    let status = status_parts.next().ok_or("malformed HTTP response: missing status code")?
-        .parse::<i64>().map_err(|_| "malformed HTTP response status code")?;
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
+        return Err("unsupported HTTP response version".into());
+    }
+    let status_text = status_parts.next().ok_or("malformed HTTP response: missing status code")?;
+    if status_text.len() != 3 || !status_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("malformed HTTP response status code".into());
+    }
+    let status = status_text.parse::<i64>().map_err(|_| "malformed HTTP response status code")?;
     if !(100..=599).contains(&status) { return Err("HTTP response status code is out of range".into()); }
     let mut headers = HashMap::new();
     for line in lines {
-        let (name, value) = line.split_once(':').ok_or("malformed HTTP response header")?;
-        let name = name.trim().to_ascii_lowercase();
-        if name.is_empty() { return Err("malformed HTTP response header name".into()); }
-        headers.insert(name, Value::String(value.trim().to_owned()));
+        let (raw_name, raw_value) = line.split_once(':').ok_or("malformed HTTP response header")?;
+        if raw_name.is_empty() || !raw_name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~".contains(&byte) || byte == 0x60
+        }) {
+            return Err("malformed HTTP response header name".into());
+        }
+        if raw_value.bytes().any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f) {
+            return Err("malformed HTTP response header value".into());
+        }
+        let name = raw_name.to_ascii_lowercase();
+        if headers.contains_key(&name) {
+            return Err("duplicate HTTP response headers are not supported".into());
+        }
+        headers.insert(name, Value::String(raw_value.trim().to_owned()));
+    }
+    let has_transfer_encoding = headers.contains_key("transfer-encoding");
+    let has_content_length = headers.contains_key("content-length");
+    if has_transfer_encoding && has_content_length {
+        return Err("HTTP response cannot contain both Transfer-Encoding and Content-Length".into());
     }
     let mut body = raw_body.as_bytes().to_vec();
-    if headers.get("transfer-encoding").is_some_and(|value| matches!(value, Value::String(text) if text.to_ascii_lowercase().contains("chunked"))) {
+    if let Some(Value::String(encoding)) = headers.get("transfer-encoding") {
+        if !encoding.trim().eq_ignore_ascii_case("chunked") {
+            return Err("unsupported HTTP Transfer-Encoding; only chunked is supported".into());
+        }
         body = decode_chunked_body(&body)?;
     } else if let Some(Value::String(length)) = headers.get("content-length") {
         let length = length.parse::<usize>().map_err(|_| "invalid HTTP Content-Length header")?;
         if length > 8 * 1024 * 1024 { return Err("HTTP body exceeds the 8 MiB safety limit".into()); }
         if body.len() < length { return Err("truncated HTTP response body".into()); }
+        if body.len() > length { return Err("HTTP response contains bytes beyond Content-Length".into()); }
         body.truncate(length);
     }
     let body = String::from_utf8(body).map_err(|_| "HTTP response body is not valid UTF-8")?;
@@ -2308,6 +2731,14 @@ mod tests {
         vm.execute(&program)
     }
 
+    fn run_with_root(source: &str, root: &Path) -> Result<Value, RuntimeError> {
+        let tokens = tokenize(source).unwrap();
+        let program = parse(&tokens).unwrap();
+        let mut vm = Interpreter::with_fs_root(root).unwrap();
+        vm.output = false;
+        vm.execute(&program)
+    }
+
 
     #[test]
     fn named_reference_lifetimes_execute_through_return_forwarding() {
@@ -2387,6 +2818,45 @@ mod tests {
     }
 
     #[test]
+    fn http_get_sends_validated_custom_headers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.contains("X-Test: mosh\r\n"));
+            assert!(request.contains("Accept-Language: en\r\n"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+        let source = format!("web.http.get(\"http://{address}/headers\", {{\"X-Test\": \"mosh\", \"Accept-Language\": \"en\"}})\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_custom_headers_reject_runtime_managed_fields() {
+        let error = run("web.http.get(\"http://127.0.0.1/\", 1000, {\"Content-Length\": \"0\"})\n").unwrap_err();
+        assert!(error.message.contains("managed by the Mosh runtime"));
+    }
+
+    #[test]
+    fn http_custom_headers_reject_case_insensitive_duplicates() {
+        let error = run("web.http.get(\"http://127.0.0.1/\", {\"X-Test\": \"one\", \"x-test\": \"two\"})\n").unwrap_err();
+        assert!(error.message.contains("duplicate HTTP request header"));
+    }
+
+    #[test]
+    fn http_custom_headers_reject_ignored_trailing_arguments() {
+        let get_error = run("web.http.get(\"http://127.0.0.1/\", {\"X-Test\": \"mosh\"}, 123)\n").unwrap_err();
+        assert!(get_error.message.contains("unexpected argument after HTTP headers dictionary"));
+        let post_error = run("web.http.post(\"http://127.0.0.1/\", \"body\", {\"X-Test\": \"mosh\"}, 123)\n").unwrap_err();
+        assert!(post_error.message.contains("unexpected argument after HTTP headers dictionary"));
+    }
+
+    #[test]
     fn http_get_parses_status_headers_and_body_from_loopback_server() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -2409,6 +2879,121 @@ mod tests {
     }
 
     #[test]
+    fn http_post_sends_utf8_body_and_parses_response() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /submit HTTP/1.1\r\n"));
+            assert!(request.contains("Content-Length: 5\r\n"));
+            assert!(request.ends_with("\r\nhello"));
+            stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 8\r\nConnection: close\r\n\r\naccepted").unwrap();
+        });
+        let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        let response = response.borrow();
+        assert_eq!(response.get("status"), Some(&Value::Integer(201)));
+        assert_eq!(response.get("body"), Some(&Value::String("accepted".into())));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_get_follows_a_root_relative_redirect() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for (expected_path, response) in [
+                (
+                    "GET /start HTTP/1.1\r\n",
+                    &b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
+                ),
+                (
+                    "GET /final HTTP/1.1\r\n",
+                    &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"[..],
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                stream.read_to_end(&mut request).unwrap();
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with(expected_path), "unexpected request: {request:?}");
+                stream.write_all(response).unwrap();
+            }
+        });
+        let source = format!("web.http.get(\"http://{address}/start\", 2000)\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(response.borrow().get("body"), Some(&Value::String("ok".into())));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_post_303_redirect_switches_to_get_and_drops_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            first.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /submit HTTP/1.1\r\n"));
+            assert!(request.ends_with("\r\nhello"));
+            first.write_all(b"HTTP/1.1 303 See Other\r\nLocation: /result\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            second.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /result HTTP/1.1\r\n"), "unexpected redirected request: {request:?}");
+            assert!(!request.contains("Content-Length:"));
+            assert!(!request.ends_with("\r\nhello"));
+            second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            drop(second);
+        });
+        let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(response.borrow().get("body"), Some(&Value::String("ok".into())));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn http_post_307_redirect_preserves_method_and_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            first.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /submit HTTP/1.1\r\n"));
+            assert!(request.ends_with("\r\nhello"));
+            first.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /retry\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            drop(first);
+
+            let (mut second, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            second.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /retry HTTP/1.1\r\n"), "unexpected redirected request: {request:?}");
+            assert!(request.contains("Content-Length: 5\r\n"));
+            assert!(request.ends_with("\r\nhello"));
+            second.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            drop(second);
+        });
+        let source = format!("web.http.post(\"http://{address}/submit\", \"hello\", 2000)\n");
+        let Value::Dict(response) = run(&source).unwrap() else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(response.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(response.borrow().get("body"), Some(&Value::String("ok".into())));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn http_get_decodes_chunked_response_bodies() {
         let response = parse_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").unwrap();
         let Value::Dict(response) = response else { panic!("expected HTTP response dictionary"); };
@@ -2416,9 +3001,67 @@ mod tests {
     }
 
     #[test]
-    fn http_get_rejects_https_until_a_tls_transport_is_available() {
-        let error = run("web.http.get(\"https://example.com\")\n").unwrap_err();
-        assert_eq!(error.code, "HTTP_TLS_UNAVAILABLE");
+    fn http_chunked_decoder_rejects_invalid_size_and_truncated_frames() {
+        assert!(decode_chunked_body(b"z\r\nhello\r\n0\r\n\r\n").unwrap_err().contains("malformed chunk size"));
+        assert!(decode_chunked_body(b"5\r\nhelloX").unwrap_err().contains("truncated chunked HTTP body"));
+    }
+
+    #[test]
+    fn http_chunked_decoder_validates_final_trailers() {
+        assert!(decode_chunked_body(b"0\r\nTrailer: ok\r\n\r\n").is_ok());
+        assert!(decode_chunked_body(b"0\r\nTrailer: missing-terminator\r\n").unwrap_err().contains("unterminated trailer section"));
+    }
+
+    #[test]
+    fn http_redirect_resolver_handles_absolute_root_relative_and_path_relative_locations() {
+        assert_eq!(
+            resolve_http_redirect("https://example.com/a/b/page?old=1", "../next").unwrap(),
+            "https://example.com/a/next"
+        );
+        assert_eq!(
+            resolve_http_redirect("https://example.com/a/b/page?old=1", "/rooted?q=2").unwrap(),
+            "https://example.com/rooted?q=2"
+        );
+        assert_eq!(
+            resolve_http_redirect("http://example.com/a/b/page", "?new=1").unwrap(),
+            "http://example.com/a/b/page?new=1"
+        );
+        assert_eq!(
+            resolve_http_redirect("http://example.com/a/page", "https://other.example/final").unwrap(),
+            "https://other.example/final"
+        );
+        assert_eq!(
+            resolve_http_redirect("https://example.com/a/page", "//other.example/final").unwrap(),
+            "https://other.example/final"
+        );
+        assert!(resolve_http_redirect("https://example.com/a", "bad path").is_err());
+    }
+
+    #[test]
+    fn http_url_parser_rejects_ambiguous_or_invalid_authorities_and_targets() {
+        assert!(parse_http_url("http://user@example.com/").is_err());
+        assert!(parse_http_url("http://bad host/path").is_err());
+        assert!(parse_http_url("http://example.com:0/").is_err());
+        assert!(parse_http_url("http://2001:db8::1/").is_err());
+        assert!(parse_http_url("http://example.com/a b").is_err());
+        assert!(parse_http_url("http://[2001:db8::1]/").is_ok());
+        assert_eq!(parse_http_url("https://example.com/").unwrap().1, 443);
+        assert!(parse_http_url("https://example.com/").unwrap().4);
+    }
+
+    #[test]
+    fn http_response_parser_rejects_ambiguous_framing_and_duplicate_headers() {
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\nx").unwrap_err().contains("both Transfer-Encoding and Content-Length"));
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx").unwrap_err().contains("duplicate HTTP response headers"));
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n").unwrap_err().contains("only chunked is supported"));
+        assert!(parse_http_response("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxy").unwrap_err().contains("beyond Content-Length"));
+    }
+
+    #[test]
+    fn https_url_uses_the_tls_transport_scheme() {
+        let parsed = parse_http_url("https://example.com/path").unwrap();
+        assert_eq!(parsed.1, 443);
+        assert_eq!(parsed.4, true);
     }
 
     #[derive(Debug)]
@@ -2541,26 +3184,21 @@ mod tests {
     fn std_files_reads_writes_appends_and_lists_real_files() {
         let root = std::env::temp_dir().join(format!("mosh-std-files-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let dir = root.join("nested");
-        let file = dir.join("sample.txt");
-        let dir_s = dir.to_string_lossy();
-        let file_s = file.to_string_lossy();
-        let setup = format!("std.files.create_dir(\"{}\")\n", dir_s);
-        assert_eq!(run(&setup).unwrap(), Value::Nil);
-        let write = format!("std.files.write_text(\"{}\", \"hello\")\n", file_s);
-        assert_eq!(run(&write).unwrap(), Value::Nil);
-        let append = format!("std.files.append_text(\"{}\", \" world\")\n", file_s);
-        run(&append).unwrap();
-        let read = format!("std.files.read_text(\"{}\")\n", file_s);
-        assert_eq!(run(&read).unwrap(), Value::String("hello world".into()));
-        let size = format!("std.files.file_size(\"{}\")\n", file_s);
-        assert_eq!(run(&size).unwrap(), Value::Integer(11));
-        let exists = format!("std.files.exists(\"{}\")\n", file_s);
-        assert_eq!(run(&exists).unwrap(), Value::Boolean(true));
-        let list = format!("std.files.list_dir(\"{}\")\n", dir_s);
-        assert_eq!(run(&list).unwrap(), Value::List(Rc::new(RefCell::new(vec![Value::String("sample.txt".into())]))));
-        assert!(run("std.files.read_text(1)\n").is_err());
-        assert!(run("std.files.write_text(\"x\", 1)\n").is_err());
+        fs::create_dir_all(&root).unwrap();
+        let run_sandboxed = |source: &str| {
+            let tokens = crate::lexer::tokenize(source).unwrap();
+            let program = crate::parser::parse(&tokens).unwrap();
+            Interpreter::with_fs_root(&root).unwrap().execute(&program)
+        };
+        assert_eq!(run_sandboxed("std.files.create_dir(\"nested\")\n").unwrap(), Value::Nil);
+        assert_eq!(run_sandboxed("std.files.write_text(\"nested/sample.txt\", \"hello\")\n").unwrap(), Value::Nil);
+        run_sandboxed("std.files.append_text(\"nested/sample.txt\", \" world\")\n").unwrap();
+        assert_eq!(run_sandboxed("std.files.read_text(\"nested/sample.txt\")\n").unwrap(), Value::String("hello world".into()));
+        assert_eq!(run_sandboxed("std.files.file_size(\"nested/sample.txt\")\n").unwrap(), Value::Integer(11));
+        assert_eq!(run_sandboxed("std.files.exists(\"nested/sample.txt\")\n").unwrap(), Value::Boolean(true));
+        assert_eq!(run_sandboxed("std.files.list_dir(\"nested\")\n").unwrap(), Value::List(Rc::new(RefCell::new(vec![Value::String("sample.txt".into())]))));
+        assert!(run_sandboxed("std.files.read_text(1)\n").is_err());
+        assert!(run_sandboxed("std.files.write_text(\"x\", 1)\n").is_err());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -2603,7 +3241,7 @@ mod tests {
         std::fs::write(&main_path, source).unwrap();
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(&main_path);
         assert_eq!(vm.execute(&program).unwrap(), Value::Integer(42));
         let _ = std::fs::remove_dir_all(root);
@@ -2617,7 +3255,7 @@ mod tests {
         let source = "import \"values.mosh\" as values\nhidden\n";
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(root.join("main.mosh"));
         let error = vm.execute(&program).unwrap_err();
         assert!(error.message.contains("undefined variable 'hidden'"));
@@ -2632,7 +3270,7 @@ mod tests {
         let source = "import \"state.mosh\" as first\nimport \"state.mosh\" as second\nfirst.increment()\nsecond.count\n";
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(root.join("main.mosh"));
         assert_eq!(vm.execute(&program).unwrap(), Value::Integer(1));
         let _ = std::fs::remove_dir_all(root);
@@ -2647,7 +3285,7 @@ mod tests {
         let source = "import \"a.mosh\" as a\n";
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
-        let mut vm = Interpreter::new();
+        let mut vm = Interpreter::with_fs_root(&root).unwrap();
         vm.set_source_path(root.join("main.mosh"));
         let error = vm.execute(&program).unwrap_err();
         assert!(error.message.contains("circular import detected"));
@@ -2838,23 +3476,21 @@ message
     fn filesystem_builtins_use_the_real_filesystem() {
         let root = std::env::temp_dir().join(format!("mosh-io-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let dir = root.join("nested");
-        let file = dir.join("notes.txt");
-        let source = format!(
-            "create_dir(\"{}\")\nwrite_text(\"{}\", \"hello\")\nappend_text(\"{}\", \" mosh\")\nread_text(\"{}\")\n",
-            dir.display(), file.display(), file.display(), file.display()
-        );
-        assert_eq!(run(&source).unwrap(), Value::String("hello mosh".into()));
-        let exists = format!("file_exists(\"{}\")\n", file.display());
-        assert_eq!(run(&exists).unwrap(), Value::Boolean(true));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = "create_dir(\"nested\")\nwrite_text(\"nested/notes.txt\", \"hello\")\nappend_text(\"nested/notes.txt\", \" mosh\")\nread_text(\"nested/notes.txt\")\n";
+        assert_eq!(run_with_root(source, &root).unwrap(), Value::String("hello mosh".into()));
+        assert_eq!(run_with_root("file_exists(\"nested/notes.txt\")\n", &root).unwrap(), Value::Boolean(true));
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn filesystem_builtins_report_io_and_argument_errors() {
-        assert!(run("read_text(\"/mosh-path-that-does-not-exist/file.txt\")\n").unwrap_err().message.contains("read_text() failed"));
-        assert!(run("write_text(1, \"x\")\n").unwrap_err().message.contains("must be strings"));
-        assert!(run("file_exists()\n").unwrap_err().message.contains("expects one path"));
+        let root = std::env::temp_dir().join(format!("mosh-io-errors-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(run_with_root("read_text(\"missing/file.txt\")\n", &root).unwrap_err().message.contains("read_text() failed"));
+        assert!(run_with_root("write_text(1, \"x\")\n", &root).unwrap_err().message.contains("must be strings"));
+        assert!(run_with_root("file_exists()\n", &root).unwrap_err().message.contains("expects one path"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2864,28 +3500,27 @@ message
         std::fs::create_dir_all(root.join("nested")).unwrap();
         std::fs::write(root.join("nested").join("b.txt"), "hello").unwrap();
         std::fs::write(root.join("nested").join("a.txt"), "mosh!").unwrap();
-        let dir = root.join("nested").to_string_lossy().into_owned();
-        let source = format!(
-            "let dir = \"{}\"\nlet file = path_join(dir, \"a.txt\")\nlet entries = list_dir(dir)\nfile_size(file) + len(entries)\n",
-            dir
-        );
-        assert_eq!(run(&source).unwrap(), Value::Integer(7));
-        assert_eq!(run(&format!("is_file(\"{}\")\n", root.join("nested/a.txt").display())).unwrap(), Value::Boolean(true));
-        assert_eq!(run(&format!("is_dir(\"{}\")\n", root.join("nested").display())).unwrap(), Value::Boolean(true));
-        let listing = run(&format!("list_dir(\"{}\")\n", dir)).unwrap();
+        let source = "let dir = \"nested\"\nlet file = path_join(dir, \"a.txt\")\nlet entries = list_dir(dir)\nfile_size(file) + len(entries)\n";
+        assert_eq!(run_with_root(source, &root).unwrap(), Value::Integer(7));
+        assert_eq!(run_with_root("is_file(\"nested/a.txt\")\n", &root).unwrap(), Value::Boolean(true));
+        assert_eq!(run_with_root("is_dir(\"nested\")\n", &root).unwrap(), Value::Boolean(true));
+        let listing = run_with_root("list_dir(\"nested\")\n", &root).unwrap();
         assert_eq!(listing, Value::List(Rc::new(RefCell::new(vec![Value::String("a.txt".into()), Value::String("b.txt".into())]))));
         assert!(matches!(run("current_dir()\n").unwrap(), Value::String(_)));
-        assert!(matches!(run(&format!("absolute_path(\"{}\")\n", dir)).unwrap(), Value::String(_)));
+        assert!(matches!(run_with_root("absolute_path(\"nested\")\n", &root).unwrap(), Value::String(_)));
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn path_utilities_validate_arguments_and_report_file_errors() {
-        assert!(run("path_join()\n").unwrap_err().message.contains("at least one"));
-        assert!(run("path_join(\"a\", 1)\n").unwrap_err().message.contains("must be strings"));
-        assert!(run("file_size(\"/mosh-missing-file\")\n").unwrap_err().message.contains("file_size() failed"));
-        assert!(run("list_dir(\"/mosh-missing-dir\")\n").unwrap_err().message.contains("list_dir() failed"));
-        assert!(run("current_dir(\"extra\")\n").unwrap_err().message.contains("no arguments"));
+        let root = std::env::temp_dir().join(format!("mosh-path-errors-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(run_with_root("path_join()\n", &root).unwrap_err().message.contains("at least one"));
+        assert!(run_with_root("path_join(\"a\", 1)\n", &root).unwrap_err().message.contains("must be strings"));
+        assert!(run_with_root("file_size(\"missing-file\")\n", &root).unwrap_err().message.contains("file_size() failed"));
+        assert!(run_with_root("list_dir(\"missing-dir\")\n", &root).unwrap_err().message.contains("list_dir() failed"));
+        assert!(run_with_root("current_dir(\"extra\")\n", &root).unwrap_err().message.contains("no arguments"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3283,6 +3918,116 @@ len(mounts) + len(alias_mounts)
         let error = run("function inspect(values: List):\n    for item in values:\n        push(item, 9)\nmut items = [[1]]\ninspect(&items)\n").unwrap_err();
         assert!(error.message.contains("cannot iterate mutable nested collections through a shared reference"));
         assert_eq!(run("function total(values: List):\n    mut sum = 0\n    for item in values:\n        sum = sum + item\n    return sum\nlet items = [1, 2, 3]\ntotal(&items)\n").unwrap(), Value::Integer(6));
+    }
+
+    #[test]
+    fn http_redirect_does_not_forward_sensitive_headers_to_another_origin() {
+        let destination = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination_address = destination.local_addr().unwrap();
+        let destination_server = std::thread::spawn(move || {
+            let (mut stream, _) = destination.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = stream.read(&mut byte).unwrap();
+                assert_ne!(count, 0, "redirected request ended before headers");
+                request.extend_from_slice(&byte[..count]);
+                assert!(request.len() < 8192);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /private HTTP/1.1\r\n"));
+            assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            assert!(!request.to_ascii_lowercase().contains("cookie:"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+        });
+
+        let source = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let source_address = source.local_addr().unwrap();
+        let source_server = std::thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = stream.read(&mut byte).unwrap();
+                assert_ne!(count, 0, "initial request ended before headers");
+                request.extend_from_slice(&byte[..count]);
+                assert!(request.len() < 8192);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.to_ascii_lowercase().contains("authorization: bearer secret"));
+            assert!(request.to_ascii_lowercase().contains("cookie: session=secret"));
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{destination_address}/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let source = format!(
+            "web.http.get(\"http://{source_address}/start\", 3000, {{\"Authorization\": \"Bearer secret\", \"Cookie\": \"session=secret\"}})\n"
+        );
+        let result = run(&source).unwrap();
+        let Value::Dict(result) = result else { panic!("expected HTTP response dictionary"); };
+        assert_eq!(result.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(result.borrow().get("body"), Some(&Value::String("ok".into())));
+        source_server.join().unwrap();
+        destination_server.join().unwrap();
+    }
+
+    #[test]
+    fn https_get_completes_a_verified_tls_handshake_and_http_exchange() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+        use std::sync::Arc;
+
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let certificate: CertificateDer<'static> = certified.cert.der().clone();
+        let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate.clone()).unwrap();
+        let server_config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], private_key)
+            .unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let connection = ServerConnection::new(Arc::new(server_config)).unwrap();
+            let mut tls = StreamOwned::new(connection, socket);
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                let count = tls.read(&mut byte).unwrap();
+                assert_ne!(count, 0, "client closed before sending HTTP headers");
+                request.extend_from_slice(&byte[..count]);
+                assert!(request.len() < 8192, "request headers unexpectedly large");
+            }
+            assert!(request.starts_with(b"GET /tls-check HTTP/1.1\r\n"));
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nverified").unwrap();
+            tls.conn.send_close_notify();
+            tls.flush().unwrap();
+        });
+
+        let request = format!(
+            "GET /tls-check HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+        );
+        let response = tls_http_request_with_roots(
+            "localhost",
+            port,
+            &request,
+            Duration::from_secs(3),
+            roots,
+        ).unwrap();
+        let Value::Dict(parsed) = parse_http_response(&response).unwrap() else {
+            panic!("expected parsed HTTP response");
+        };
+        assert_eq!(parsed.borrow().get("status"), Some(&Value::Integer(200)));
+        assert_eq!(parsed.borrow().get("body"), Some(&Value::String("verified".into())));
+        server.join().unwrap();
     }
 
 }

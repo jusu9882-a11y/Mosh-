@@ -71,7 +71,7 @@ Lexical owner scopes now have explicit destruction tracking in the ownership eng
 - Runtime diagnostics with source line and column, plus a loop iteration safety limit.
 - Device capability introspection through `device.<module>.is_supported()`, `is_available()`, `capabilities()`, `status()`, `permission()`, and explicit `request_permission()` calls. Without a registered native host adapter, modules truthfully report unsupported.
 
-**Filesystem and import security:** filesystem built-ins and imported modules use the operating-system permissions of the Mosh process. Mosh is not a sandbox; only run trusted source files and modules.
+**Filesystem and import security:** interpreter file operations and module imports are confined to a filesystem root. `Interpreter::new()` uses the process working directory; embedded hosts can select a root with `Interpreter::with_fs_root(path)`. Absolute paths, parent traversal, and symlink paths that resolve outside the root are rejected. File reads, writes, metadata checks, directory creation/listing, and module-source reads use capability-rooted filesystem access. This is a filesystem boundary, not a complete process sandbox: environment and network APIs still use host process permissions, and Mosh programs must not be treated as isolated from the host.
 
 ## Quick start
 
@@ -115,9 +115,9 @@ The `net` and `web` namespaces provide synchronous, bounded client-side networki
 
 - `net.dns.resolve(host, port)` returns the resolved socket addresses.
 - `net.tcp.request(address, request, timeout_ms)` sends UTF-8 data over TCP and reads the response until the peer closes its write side.
-- `web.http.get(url, timeout_ms)` performs an HTTP/1.x GET and returns a dictionary containing `status`, `headers`, and `body`.
+- `web.http.get(url, timeout_ms, headers)` performs an HTTP/1.x GET. `web.http.post(url, body, timeout_ms, headers)` sends a UTF-8 text body using `Content-Type: text/plain; charset=utf-8`. The timeout and headers arguments are optional; headers are string-to-string dictionaries. Runtime-managed fields (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `User-Agent`, and `Accept`) cannot be overridden. Header names and values are validated to prevent request injection; case-insensitive duplicate names are rejected. Both return a dictionary containing `status`, `headers`, and `body`. POST requests switch to GET for 301/302/303 redirects and preserve the method and body for 307/308. Authorization, cookie, and proxy-authorization headers are withheld when a redirect changes origin.
 
-Network timeouts must be between 1 and 60000 milliseconds. TCP and HTTP responses are limited to 8 MiB. The initial HTTP client supports plain `http://` only; HTTPS, certificate validation, redirects, WebSockets, UDP, and server sockets are not implemented yet. Network operations use the host's normal network permissions and are not a sandbox.
+Network timeouts must be between 1 and 60000 milliseconds (HTTP defaults to 10 seconds). TCP and HTTP responses are limited to 8 MiB. HTTP/1.0 and HTTP/1.1 are supported over both `http://` and `https://`; HTTPS uses Rustls and the WebPKI root set to validate server certificates and names. `web.http.get` follows up to five HTTP redirects (301, 302, 303, 307, and 308), including absolute, scheme-relative, root-relative, and path-relative `Location` values. Compression, WebSockets, UDP, and server sockets are not implemented yet. Network operations use the host's normal network permissions and are not a sandbox.
 
 ## Namespaced standard-library modules
 
@@ -141,7 +141,7 @@ The `std.files` module exposes real filesystem operations:
 - `create_dir(path)` creates a directory and missing parents.
 - `list_dir(path)` returns sorted entry names.
 
-These are actual host filesystem operations. They are not sandboxed, and they use the Mosh process's operating-system permissions. Validate paths and only execute trusted programs; this module does not impose an application-specific access boundary.
+These are actual filesystem operations, confined to the interpreter's configured filesystem root. Paths must be non-empty relative paths and cannot traverse above the root. Symlinks that resolve outside the root are rejected. The CLI defaults the root to its working directory; embedding applications can set a narrower root with `Interpreter::with_fs_root(path)`. The boundary applies to Mosh filesystem APIs and imports; it does not sandbox unrelated process, environment, or network capabilities.
 
 ## Standard path module
 
@@ -151,7 +151,7 @@ The `std.paths` module provides platform-aware path operations using Rust's nati
 - `file_name(path)`, `extension(path)`, `stem(path)`, and `parent(path)` return path components or `nil` when absent.
 - `is_absolute(path)`, `is_file(path)`, and `is_dir(path)` inspect path form or the current filesystem.
 
-These operations do not create, delete, or modify files. Filesystem checks follow the permissions and visibility of the Mosh host process; they are not a sandbox.
+These operations do not create, delete, or modify files. `is_file()` and `is_dir()` check entries within the configured filesystem root; the other path helpers operate on path strings without accessing the filesystem.
 
 ## Standard environment module
 
