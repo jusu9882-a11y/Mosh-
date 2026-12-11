@@ -1,0 +1,76 @@
+//! Shared scalar type descriptions for the LLVM backend.
+//!
+//! This is the type-lowering foundation. The current code generator still emits
+//! only the integer subset; adding a type here does not by itself claim that
+//! expressions of that type are compilable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeType {
+    Int,
+    Bool,
+    Float,
+    String,
+}
+
+impl NativeType {
+    /// Resolve the built-in scalar spellings accepted by Mosh declarations.
+    pub fn from_mosh_name(name: &str) -> Option<Self> {
+        match name {
+            "Int" | "i64" => Some(Self::Int),
+            "Bool" | "bool" => Some(Self::Bool),
+            "Float" | "f64" => Some(Self::Float),
+            "String" | "str" => Some(Self::String),
+            _ => None,
+        }
+    }
+
+    /// LLVM value type used for this scalar in the native representation.
+    pub fn llvm_value_type(self) -> &'static str {
+        match self {
+            Self::Int => "i64",
+            Self::Bool => "i1",
+            Self::Float => "double",
+            // Strings are represented as a pointer to UTF-8 bytes. Length and
+            // ownership metadata will be introduced with string runtime ABI.
+            Self::String => "ptr",
+        }
+    }
+
+    /// Required alignment for stack storage of this scalar.
+    pub fn alignment(self) -> u8 {
+        match self {
+            Self::Int | Self::Float => 8,
+            Self::Bool => 1,
+            Self::String => 8,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NativeType;
+
+    #[test]
+    fn resolves_mosh_scalar_type_aliases() {
+        assert_eq!(NativeType::from_mosh_name("Int"), Some(NativeType::Int));
+        assert_eq!(NativeType::from_mosh_name("i64"), Some(NativeType::Int));
+        assert_eq!(NativeType::from_mosh_name("Bool"), Some(NativeType::Bool));
+        assert_eq!(NativeType::from_mosh_name("bool"), Some(NativeType::Bool));
+        assert_eq!(NativeType::from_mosh_name("Float"), Some(NativeType::Float));
+        assert_eq!(NativeType::from_mosh_name("f64"), Some(NativeType::Float));
+        assert_eq!(NativeType::from_mosh_name("String"), Some(NativeType::String));
+        assert_eq!(NativeType::from_mosh_name("str"), Some(NativeType::String));
+        assert_eq!(NativeType::from_mosh_name("Unknown"), None);
+    }
+
+    #[test]
+    fn exposes_llvm_scalar_storage_types_and_alignments() {
+        assert_eq!(NativeType::Int.llvm_value_type(), "i64");
+        assert_eq!(NativeType::Bool.llvm_value_type(), "i1");
+        assert_eq!(NativeType::Float.llvm_value_type(), "double");
+        assert_eq!(NativeType::String.llvm_value_type(), "ptr");
+        assert_eq!(NativeType::Int.alignment(), 8);
+        assert_eq!(NativeType::Bool.alignment(), 1);
+        assert_eq!(NativeType::Float.alignment(), 8);
+        assert_eq!(NativeType::String.alignment(), 8);
+    }
+}
