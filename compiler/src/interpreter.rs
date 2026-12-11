@@ -4161,6 +4161,19 @@ len(mounts) + len(alias_mounts)
     }
 
     #[test]
+    fn interpreter_rejects_wrong_native_c_argument_types_before_calling_library() {
+        let mut vm = Interpreter::new();
+        let abs = crate::c_abi::CFunctionDeclaration::new(
+            "C", "libc.so.6", "abs", &["CInt"], "CInt",
+        ).unwrap();
+        unsafe { vm.register_c_function("native_abs", abs) }.unwrap();
+        let program = parse(&tokenize("native_abs(1.5)\\n").unwrap()).unwrap();
+        let error = vm.execute(&program).unwrap_err();
+        assert!(error.message.contains("native function type check failed"));
+        assert!(error.message.contains("expected Int"));
+    }
+
+    #[test]
     fn native_c_registration_rejects_duplicate_and_unsupported_signatures() {
         let mut vm = Interpreter::new();
         let abs = crate::c_abi::CFunctionDeclaration::new(
