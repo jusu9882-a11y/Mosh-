@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn lowers_while_loop_with_updated_condition() {
-        let ir = lower("let i = 0\\nwhile i < 3:\\n    i = i + 1\\nreturn i\\n").unwrap();
+        let ir = lower("let i = 0\nwhile i < 3:\n    i = i + 1\nreturn i\n").unwrap();
         assert!(ir.contains("br label %while_cond0"));
         assert!(ir.contains("while_cond0:"));
         assert!(ir.contains("icmp slt i64"));
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn lowers_nested_while_loops_with_unique_labels() {
-        let ir = lower("let i = 0\\nwhile i < 2:\\n    let j = 0\\n    while j < 2:\\n        j = j + 1\\n    i = i + 1\\nreturn i\\n").unwrap();
+        let ir = lower("let i = 0\nwhile i < 2:\n    let j = 0\n    while j < 2:\n        j = j + 1\n    i = i + 1\nreturn i\n").unwrap();
         assert!(ir.contains("while_cond0:"));
         assert!(ir.contains("while_cond1:"));
         assert!(ir.contains("while_body0:"));
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn lowers_loop_with_returning_body_and_reachable_exit() {
-        let ir = lower("while true:\\n    return 9\\nreturn 0\\n").unwrap();
+        let ir = lower("while true:\n    return 9\nreturn 0\n").unwrap();
         assert!(ir.contains("while_body0:"));
         assert!(ir.contains("  ret i32"));
         assert!(ir.contains("while_end0:"));
