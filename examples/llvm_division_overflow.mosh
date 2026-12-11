@@ -1,3 +1,2 @@
 let minimum = -9223372036854775807 - 1
 let invalid = minimum / -1
-return invalid
