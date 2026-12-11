@@ -557,7 +557,11 @@ mod tests {
 
     #[test]
     fn lowers_float_literals_locals_arithmetic_and_assignments() {
-        let ir = lower("let first = 1.5\nlet second = first + 2\nsecond = second * 3.0\nreturn second\n").unwrap();
+        let ir = lower(r#"let first = 1.5
+let second = first + 2
+second = second * 3.0
+return second
+"#).unwrap();
         assert!(ir.contains("alloca double, align 8"));
         assert!(ir.contains("store double"));
         assert!(ir.contains("load double"));
@@ -569,9 +573,13 @@ mod tests {
 
     #[test]
     fn rejects_float_to_integer_assignment_and_function_return() {
-        let assignment = lower("let count = 2\ncount = 1.5\n").unwrap_err();
+        let assignment = lower(r#"let count = 2
+count = 1.5
+"#).unwrap_err();
         assert!(assignment.message.contains("cannot assign a Float expression"));
-        let function_return = lower("function value() -> Int:\n    return 2.5\n").unwrap_err();
+        let function_return = lower(r#"function value() -> Int:
+    return 2.5
+"#).unwrap_err();
         assert!(function_return.message.contains("Float returns from user-defined functions"));
     }
 
