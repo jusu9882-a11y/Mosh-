@@ -167,6 +167,41 @@ impl FunctionEmitter {
                 }
                 Ok(())
             }
+            Stmt::For { name, iterable, body, .. } => {
+                let elements = match iterable {
+                    Expr::List { elements, .. } | Expr::Tuple { elements, .. } => elements,
+                    _ => return Err(CodegenError {
+                        message: "LLVM backend currently supports for-loops only over literal lists and tuples; dynamic iteration is not implemented".into(),
+                    }),
+                };
+                if self.variables.contains_key(name) {
+                    return Err(CodegenError {
+                        message: format!("for-loop variable '{name}' shadows an existing local, which the initial LLVM backend does not support"),
+                    });
+                }
+                let outer_variables = self.variables.clone();
+                let slot = format!("%slot{}", self.next_slot);
+                self.next_slot += 1;
+                writeln!(self.body, "  {slot} = alloca i64, align 8").unwrap();
+                self.variables.insert(name.clone(), slot.clone());
+
+                for element in elements {
+                    if self.terminated {
+                        break;
+                    }
+                    self.variables = outer_variables.clone();
+                    self.variables.insert(name.clone(), slot.clone());
+                    let value = self.emit_expr(element)?;
+                    writeln!(self.body, "  store i64 {value}, ptr {slot}, align 8").unwrap();
+                    self.terminated = false;
+                    for statement in body {
+                        self.emit_statement(statement)?;
+                    }
+                }
+
+                self.variables = outer_variables;
+                Ok(())
+            }
             Stmt::While { condition, body, .. } => {
                 let block = self.next_block;
                 self.next_block += 1;
@@ -244,9 +279,10 @@ impl FunctionEmitter {
 /// Lower a checked Mosh program to LLVM textual IR.
 ///
 /// Supported subset: initialized integer locals, assignments, arithmetic, boolean
-/// and comparison conditions, if/else, while loops, expression statements, and
-/// return. Functions, collections, strings, device APIs and unsafe memory operations
-/// remain unsupported until their lowering and runtime ABI are implemented.
+/// and comparison conditions, if/else, while loops, and statically unrolled for-loops
+/// over literal integer lists/tuples. Dynamic iteration, functions, strings, device
+/// APIs and unsafe memory operations remain unsupported until their lowering and
+/// runtime ABI are implemented.
 pub fn emit_module(program: &Program) -> Result<String, CodegenError> {
     let mut function = FunctionEmitter::default();
     for statement in &program.statements {
@@ -330,6 +366,30 @@ mod tests {
         assert!(ir.contains("  ret i32"));
         assert!(ir.contains("while_end0:"));
         assert!(ir.contains("ret i32 0"));
+    }
+
+    #[test]
+    fn lowers_for_loop_over_literal_list() {
+        let ir = lower("let total = 0\\nfor item in [1, 2, 3]:\\n    total = total + item\\nreturn total\\n").unwrap();
+        assert!(ir.contains("store i64 1, ptr %slot1"));
+        assert!(ir.contains("store i64 2, ptr %slot1"));
+        assert!(ir.contains("store i64 3, ptr %slot1"));
+        assert!(ir.contains("while_cond") == false);
+        assert!(ir.matches("load i64, ptr %slot1").count() >= 3);
+    }
+
+    #[test]
+    fn lowers_for_loop_over_tuple_and_restores_loop_scope() {
+        let ir = lower("for item in (4, 5):\\n    let doubled = item * 2\\nreturn 0\\n").unwrap();
+        assert!(ir.contains("store i64 4, ptr %slot0"));
+        assert!(ir.contains("store i64 5, ptr %slot0"));
+        assert!(ir.contains("%slot2 = alloca i64"));
+    }
+
+    #[test]
+    fn rejects_dynamic_for_loop_iteration() {
+        let error = lower("for item in items:\\n    return item\\n").unwrap_err();
+        assert!(error.message.contains("dynamic iteration is not implemented"));
     }
 
     #[test]
