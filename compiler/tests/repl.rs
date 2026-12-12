@@ -53,3 +53,19 @@ fn repl_recovers_after_static_type_error() {
     assert!(stderr.contains("type error"), "expected type diagnostic: {stderr}");
     assert!(stdout.contains("42"), "REPL should continue after error: {stdout}");
 }
+
+#[test]
+fn repl_ignores_brackets_inside_comments_when_collecting_groups() {
+    let (stdout, stderr) = run_repl(
+        "print(\\n    20 + @ ) this bracket is only a comment\\n    22\\n)\\n:quit\\n",
+    );
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+    assert!(stdout.contains("42"), "expected grouped expression result: {stdout}");
+}
+
+#[test]
+fn repl_does_not_wait_for_identifiers_ending_in_boolean_keywords() {
+    let (stdout, stderr) = run_repl("let brand = 42\\nbrand\\n:quit\\n");
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+    assert!(stdout.contains("42"), "expected immediate identifier result: {stdout}");
+}
