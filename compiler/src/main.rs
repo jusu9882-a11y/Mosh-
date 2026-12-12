@@ -213,7 +213,7 @@ fn repl_needs_continuation(source: &str) -> bool {
             continue;
         }
         match ch {
-            '"' | '\'' => quote = Some(ch),
+            '"' => quote = Some(ch),
             '(' => round += 1,
             ')' => round -= 1,
             '[' => square += 1,
