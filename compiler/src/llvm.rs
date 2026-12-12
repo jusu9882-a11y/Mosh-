@@ -786,30 +786,58 @@ impl<'a> FunctionEmitter<'a> {
                                 "  %str.left.ptr.{} = extractvalue %MoshString {}, 0",
                                 id.0, left
                             );
-                            let _ = writeln!(self.output,
-                                "  %str.left.len.{} = extractvalue %MoshString {}, 1", id.0, left);
-                            let _ = writeln!(self.output,
-                                "  %str.right.ptr.{} = extractvalue %MoshString {}, 0", id.0, right);
-                            let _ = writeln!(self.output,
-                                "  %str.right.len.{} = extractvalue %MoshString {}, 1", id.0, right);
-                            let _ = writeln!(self.output,
+                            let _ = writeln!(
+                                self.output,
+                                "  %str.left.len.{} = extractvalue %MoshString {}, 1",
+                                id.0, left
+                            );
+                            let _ = writeln!(
+                                self.output,
+                                "  %str.right.ptr.{} = extractvalue %MoshString {}, 0",
+                                id.0, right
+                            );
+                            let _ = writeln!(
+                                self.output,
+                                "  %str.right.len.{} = extractvalue %MoshString {}, 1",
+                                id.0, right
+                            );
+                            let _ = writeln!(
+                                self.output,
                                 "  %str.same.len.{} = icmp eq i64 %str.left.len.{}, %str.right.len.{}",
-                                id.0, id.0, id.0);
-                            let _ = writeln!(self.output,
+                                id.0, id.0, id.0
+                            );
+                            let _ = writeln!(
+                                self.output,
                                 "  %str.safe.len.{} = select i1 %str.same.len.{}, i64 %str.left.len.{}, i64 0",
-                                id.0, id.0, id.0);
-                            let _ = writeln!(self.output,
+                                id.0, id.0, id.0
+                            );
+                            let _ = writeln!(
+                                self.output,
                                 "  %str.cmp.{} = call i32 @memcmp(ptr %str.left.ptr.{}, ptr %str.right.ptr.{}, i64 %str.safe.len.{})",
-                                id.0, id.0, id.0, id.0);
-                            let _ = writeln!(self.output,
-                                "  %str.bytes.eq.{} = icmp eq i32 %str.cmp.{}, 0", id.0, id.0);
-                            let _ = writeln!(self.output,
+                                id.0, id.0, id.0, id.0
+                            );
+                            let _ = writeln!(
+                                self.output,
+                                "  %str.bytes.eq.{} = icmp eq i32 %str.cmp.{}, 0",
+                                id.0, id.0
+                            );
+                            let _ = writeln!(
+                                self.output,
                                 "  %str.eq.{} = and i1 %str.same.len.{}, %str.bytes.eq.{}",
-                                id.0, id.0, id.0);
+                                id.0, id.0, id.0
+                            );
                             if *operator == TokenKind::Equal {
-                                let _ = writeln!(self.output, "  %v{} = or i1 false, %str.eq.{}", id.0, id.0);
+                                let _ = writeln!(
+                                    self.output,
+                                    "  %v{} = or i1 false, %str.eq.{}",
+                                    id.0, id.0
+                                );
                             } else {
-                                let _ = writeln!(self.output, "  %v{} = xor i1 %str.eq.{}, true", id.0, id.0);
+                                let _ = writeln!(
+                                    self.output,
+                                    "  %v{} = xor i1 %str.eq.{}, true",
+                                    id.0, id.0
+                                );
                             }
                             self.values.insert(id, format!("%v{}", id.0));
                             return;
@@ -908,35 +936,74 @@ impl<'a> FunctionEmitter<'a> {
             InstructionKind::Call { name, arguments } if name == "print" => {
                 for (index, argument) in arguments.iter().enumerate() {
                     let Some(ty) = self.value_types.get(argument).copied() else {
-                        self.errors.push(error("cannot determine print argument type"));
+                        self.errors
+                            .push(error("cannot determine print argument type"));
                         return;
                     };
                     let value = match self.value(*argument) {
                         Ok(value) => value,
-                        Err(errors) => { self.errors.extend(errors); return; }
+                        Err(errors) => {
+                            self.errors.extend(errors);
+                            return;
+                        }
                     };
-                    if index > 0 { self.output.push_str("  call i32 @putchar(i32 32)\n"); }
+                    if index > 0 {
+                        self.output.push_str("  call i32 @putchar(i32 32)\n");
+                    }
                     match ty {
                         MirType::String => {
-                            let _ = writeln!(self.output, "  %print.ptr.{} = extractvalue %MoshString {}, 0", argument.0, value);
-                            let _ = writeln!(self.output, "  %print.len.{} = extractvalue %MoshString {}, 1", argument.0, value);
-                            let _ = writeln!(self.output, "  %print.stream.{} = load ptr, ptr @stdout", argument.0);
-                            let _ = writeln!(self.output, "  call i64 @fwrite(ptr %print.ptr.{}, i64 1, i64 %print.len.{}, ptr %print.stream.{})", argument.0, argument.0, argument.0);
+                            let _ = writeln!(
+                                self.output,
+                                "  %print.ptr.{} = extractvalue %MoshString {}, 0",
+                                argument.0, value
+                            );
+                            let _ = writeln!(
+                                self.output,
+                                "  %print.len.{} = extractvalue %MoshString {}, 1",
+                                argument.0, value
+                            );
+                            let _ = writeln!(
+                                self.output,
+                                "  %print.stream.{} = load ptr, ptr @stdout",
+                                argument.0
+                            );
+                            let _ = writeln!(
+                                self.output,
+                                "  call i64 @fwrite(ptr %print.ptr.{}, i64 1, i64 %print.len.{}, ptr %print.stream.{})",
+                                argument.0, argument.0, argument.0
+                            );
                         }
                         MirType::Int => {
                             let format = string_constant("%lld", self.strings);
-                            let _ = writeln!(self.output, "  call i32 (ptr, ...) @printf(ptr {format}, i64 {value})");
+                            let _ = writeln!(
+                                self.output,
+                                "  call i32 (ptr, ...) @printf(ptr {format}, i64 {value})"
+                            );
                         }
                         MirType::Float => {
                             let format = string_constant("%g", self.strings);
-                            let _ = writeln!(self.output, "  call i32 (ptr, ...) @printf(ptr {format}, double {value})");
+                            let _ = writeln!(
+                                self.output,
+                                "  call i32 (ptr, ...) @printf(ptr {format}, double {value})"
+                            );
                         }
                         MirType::Bool => {
                             let format = string_constant("%d", self.strings);
-                            let _ = writeln!(self.output, "  %print.bool.{} = zext i1 {value} to i32", argument.0);
-                            let _ = writeln!(self.output, "  call i32 (ptr, ...) @printf(ptr {format}, i32 %print.bool.{})", argument.0);
+                            let _ = writeln!(
+                                self.output,
+                                "  %print.bool.{} = zext i1 {value} to i32",
+                                argument.0
+                            );
+                            let _ = writeln!(
+                                self.output,
+                                "  call i32 (ptr, ...) @printf(ptr {format}, i32 %print.bool.{})",
+                                argument.0
+                            );
                         }
-                        MirType::Unit => { self.errors.push(error("cannot print a Unit value")); return; }
+                        MirType::Unit => {
+                            self.errors.push(error("cannot print a Unit value"));
+                            return;
+                        }
                     }
                 }
                 self.output.push_str("  call i32 @putchar(i32 10)\n");
@@ -1360,17 +1427,27 @@ mod tests {
     fn native_executable_prints_embedded_nul_bytes() {
         use std::process::Command;
 
-        let ir = compile("function main() -> Unit:\n    print(\"before\\0after\")\n    return\n").unwrap();
+        let ir = compile("function main() -> Unit:\n    print(\"before\\0after\")\n    return\n")
+            .unwrap();
         assert!(ir.contains("i64 12"));
         let base = std::env::temp_dir().join(format!("mosh-string-nul-{}", std::process::id()));
         let ir_path = base.with_extension("ll");
         let executable = base.with_extension("bin");
         std::fs::write(&ir_path, ir).unwrap();
         let compiled = Command::new("clang")
-            .arg("-x").arg("ir").arg("-O0").arg(&ir_path).arg("-o").arg(&executable)
-            .output().expect("clang must be installed for the native string test");
-        assert!(compiled.status.success(), "clang rejected embedded-NUL LLVM IR: {}",
-            String::from_utf8_lossy(&compiled.stderr));
+            .arg("-x")
+            .arg("ir")
+            .arg("-O0")
+            .arg(&ir_path)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("clang must be installed for the native string test");
+        assert!(
+            compiled.status.success(),
+            "clang rejected embedded-NUL LLVM IR: {}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
         let executed = Command::new(&executable).output().unwrap();
         let _ = std::fs::remove_file(&ir_path);
         let _ = std::fs::remove_file(&executable);
