@@ -1522,6 +1522,21 @@ function main():
     }
 
     #[test]
+    fn ownership_plan_records_moves_but_not_borrowed_prints() {
+        let source = "function main():\\n    let first: String = \\"one\\"\\n    let second: String = first\\n    print(second)\\n    return\\n";
+        let tokens = tokenize(source).expect("source should tokenize");
+        let program = parse(&tokens).expect("source should parse");
+        crate::semantic::analyze(&program).expect("source should pass name resolution");
+        let plan = super::check_with_ownership(&program).expect("source should type-check");
+        let moved = plan
+            .moved_expressions
+            .iter()
+            .map(|(start, end)| &source[*start..*end])
+            .collect::<Vec<_>>();
+        assert_eq!(moved, vec!["first"]);
+    }
+
+    #[test]
     fn allows_print_as_the_provisional_polymorphic_builtin() {
         assert!(checked("function main():\n    print(1, \"hello\", true)\n").is_ok());
     }
