@@ -411,8 +411,8 @@ impl MoshString {
             return Err(invalid_layout());
         }
         let pointer = NonNull::new(parts.data).ok_or_else(invalid_layout)?;
-        let layout = Layout::from_size_align(parts.capacity.max(1), 1)
-            .map_err(|_| invalid_layout())?;
+        let layout =
+            Layout::from_size_align(parts.capacity.max(1), 1).map_err(|_| invalid_layout())?;
 
         // SAFETY: the caller guarantees that data points to a live allocation
         // of capacity bytes transferred by into_raw_parts.
