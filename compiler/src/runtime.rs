@@ -579,6 +579,23 @@ mod tests {
         assert_eq!(moved.to_bytes().unwrap(), b"move me");
     }
     #[test]
+    fn mosh_string_raw_parts_round_trip_transfers_allocation_ownership() {
+        let original = MoshString::from_bytes(b"abi\\0transfer").unwrap();
+        let original_pointer = original.as_ptr();
+        let parts = original.into_raw_parts();
+
+        assert_eq!(parts.data.cast_const(), original_pointer);
+        assert_eq!(parts.length, 12);
+        assert!(parts.capacity >= parts.length);
+
+        // SAFETY: parts came directly from into_raw_parts above and has not
+        // been read, freed, or reclaimed by another owner.
+        let restored = unsafe { MoshString::from_raw_parts(parts) }.unwrap();
+        assert_eq!(restored.as_ptr(), original_pointer);
+        assert_eq!(restored.to_bytes().unwrap(), b"abi\\0transfer");
+    }
+
+    #[test]
     fn mosh_string_rejects_invalid_utf8_without_mutating_existing_value() {
         let mut value = MoshString::from_bytes(b"valid").unwrap();
         assert_eq!(value.push_bytes(&[0xFF]), Err(AllocationError::InvalidUtf8));
