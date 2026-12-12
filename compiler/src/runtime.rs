@@ -514,4 +514,15 @@ mod tests {
         assert_eq!(moved.as_ptr(), pointer);
         assert_eq!(moved.to_bytes().unwrap(), b"move me");
     }
+    #[test]
+    fn mosh_string_rejects_invalid_utf8_without_mutating_existing_value() {
+        let mut value = MoshString::from_bytes(b"valid").unwrap();
+        assert_eq!(value.push_bytes(&[0xFF]), Err(AllocationError::InvalidUtf8));
+        assert_eq!(value.to_bytes().unwrap(), b"valid");
+        assert_eq!(
+            MoshString::from_bytes(&[0xFF]).err(),
+            Some(AllocationError::InvalidUtf8)
+        );
+    }
+
 }
