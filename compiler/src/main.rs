@@ -272,7 +272,7 @@ fn run_repl() -> ExitCode {
 
         let mut source = first.to_owned();
         let mut block_mode = first.trim_end().ends_with(':');
-        while repl_needs_continuation(&source) {
+        while block_mode || repl_needs_continuation(&source) {
             print!("... ");
             if io::stdout().flush().is_err() { return ExitCode::from(1); }
             line.clear();
