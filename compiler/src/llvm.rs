@@ -1357,9 +1357,25 @@ mod tests {
     }
 
     #[test]
-    fn accepts_embedded_nul_in_native_string_literals() {
+    fn native_executable_prints_embedded_nul_bytes() {
+        use std::process::Command;
+
         let ir = compile("function main() -> Unit:\n    print(\"before\\0after\")\n    return\n").unwrap();
         assert!(ir.contains("i64 12"));
+        let base = std::env::temp_dir().join(format!("mosh-string-nul-{}", std::process::id()));
+        let ir_path = base.with_extension("ll");
+        let executable = base.with_extension("bin");
+        std::fs::write(&ir_path, ir).unwrap();
+        let compiled = Command::new("clang")
+            .arg("-x").arg("ir").arg("-O0").arg(&ir_path).arg("-o").arg(&executable)
+            .output().expect("clang must be installed for the native string test");
+        assert!(compiled.status.success(), "clang rejected embedded-NUL LLVM IR: {}",
+            String::from_utf8_lossy(&compiled.stderr));
+        let executed = Command::new(&executable).output().unwrap();
+        let _ = std::fs::remove_file(&ir_path);
+        let _ = std::fs::remove_file(&executable);
+        assert!(executed.status.success());
+        assert_eq!(executed.stdout, b"before\\0after\\n");
     }
 
     #[test]
