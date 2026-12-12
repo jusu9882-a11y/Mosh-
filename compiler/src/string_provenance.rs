@@ -164,14 +164,16 @@ pub fn analyze_string_provenance(
                         }
                         bindings.insert(source.clone(), StringProvenance::Moved);
                     }
-                    InstructionKind::Declare { name, value, .. } => {
-                        if let Some(value) = value {
-                            let origin = values
-                                .get(value)
-                                .copied()
-                                .unwrap_or(StringProvenance::Unknown);
-                            bindings.insert(name.clone(), origin);
-                        }
+                    InstructionKind::Declare {
+                        name,
+                        value: Some(value),
+                        ..
+                    } => {
+                        let origin = values
+                            .get(value)
+                            .copied()
+                            .unwrap_or(StringProvenance::Unknown);
+                        bindings.insert(name.clone(), origin);
                     }
                     InstructionKind::Store { name, value } => {
                         let origin = values
@@ -241,16 +243,18 @@ pub fn analyze_string_provenance(
                     }
                     bindings.insert(source.clone(), StringProvenance::Moved);
                 }
-                InstructionKind::Declare { name, value, .. } => {
-                    if let Some(value) = value {
-                        bindings.insert(
-                            name.clone(),
-                            values
-                                .get(value)
-                                .copied()
-                                .unwrap_or(StringProvenance::Unknown),
-                        );
-                    }
+                InstructionKind::Declare {
+                    name,
+                    value: Some(value),
+                    ..
+                } => {
+                    bindings.insert(
+                        name.clone(),
+                        values
+                            .get(value)
+                            .copied()
+                            .unwrap_or(StringProvenance::Unknown),
+                    );
                 }
                 InstructionKind::Store { name, value } => {
                     bindings.insert(
