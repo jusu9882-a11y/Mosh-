@@ -75,6 +75,12 @@ jobs:
         run: cargo run --bin mosh -- run ../examples/collection_helpers.mosh
       - name: Run device capability example
         run: cargo run --bin mosh -- run ../examples/device_capabilities.mosh
+      - name: Build and run native LLVM executable
+        run: |
+          cargo run --quiet --bin mosh -- build ../examples/native_smoke.mosh -o target/native_smoke
+          output=$(target/native_smoke)
+          printf '%s\\n' "$output"
+          test "$output" = "Hello from native Mosh"
       - name: Smoke-test multiline REPL
         shell: bash
         run: |
