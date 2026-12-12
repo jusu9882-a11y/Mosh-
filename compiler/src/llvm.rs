@@ -60,7 +60,7 @@ fn string_constant(value: &str, pool: &mut HashMap<String, usize>) -> String {
 
 fn string_value_constant(value: &str, pool: &mut HashMap<String, usize>) -> String {
     let data = string_constant(value, pool);
-    format!("%MoshString {{ ptr {data}, i64 {} }}", value.len())
+    format!("{{ ptr {data}, i64 {} }}", value.len())
 }
 
 fn function_symbol(name: &str) -> String {
@@ -1261,7 +1261,10 @@ mod tests {
     fn print_accepts_multiple_primitive_arguments() {
         let ir =
             compile("function main() -> Unit:\n    print(\"value\", 42, true, 3.5)\n").unwrap();
-        assert!(ir.contains("%s %lld %d %g"));
+        assert!(ir.contains("%lld"));
+        assert!(ir.contains("%d"));
+        assert!(ir.contains("%g"));
+        assert!(ir.contains("@fwrite"));
         assert!(ir.contains("i64 42"));
         assert!(ir.contains("double 3.50000000000000000e0"));
     }
