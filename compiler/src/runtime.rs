@@ -22,6 +22,7 @@ pub enum AllocationError {
         size: usize,
         align: usize,
     },
+    InvalidUtf8,
     OutOfBounds {
         offset: usize,
         length: usize,
@@ -39,6 +40,7 @@ impl fmt::Display for AllocationError {
             Self::OutOfMemory { size, align } => {
                 write!(f, "allocation failed: size {size}, alignment {align}")
             }
+            Self::InvalidUtf8 => f.write_str("string data is not valid UTF-8"),
             Self::OutOfBounds {
                 offset,
                 length,
@@ -284,8 +286,9 @@ impl MoshString {
         })
     }
 
-    /// Copies bytes into a new owned string. The input may contain NUL bytes.
+    /// Copies valid UTF-8 bytes into a new owned string. Embedded NUL bytes are valid.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, AllocationError> {
+        std::str::from_utf8(bytes).map_err(|_| AllocationError::InvalidUtf8)?;
         let mut value = Self::with_capacity(bytes.len())?;
         value.storage.write(0, bytes)?;
         value.length = bytes.len();
@@ -338,12 +341,22 @@ impl MoshString {
         Ok(())
     }
 
-    /// Appends arbitrary bytes, preserving embedded NUL bytes.
+    /// Appends valid UTF-8 bytes, preserving embedded NUL bytes.
+    /// Validation happens before mutation, so invalid input leaves the string unchanged.
     pub fn push_bytes(&mut self, bytes: &[u8]) -> Result<(), AllocationError> {
+        let mut combined = self.to_bytes()?;
+        combined.extend_from_slice(bytes);
+        std::str::from_utf8(&combined).map_err(|_| AllocationError::InvalidUtf8)?;
+
         self.reserve(bytes.len())?;
         self.storage.write(self.length, bytes)?;
         self.length += bytes.len();
         Ok(())
+    }
+
+    /// Appends a Rust string slice without requiring the caller to encode it first.
+    pub fn push_str(&mut self, value: &str) -> Result<(), AllocationError> {
+        self.push_bytes(value.as_bytes())
     }
 }
 
