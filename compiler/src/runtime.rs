@@ -388,9 +388,7 @@ impl MoshString {
     /// data must be the unique live allocation transferred by
     /// MoshString::into_raw_parts, with its original capacity unchanged.
     /// The descriptor must not have been reclaimed or freed before.
-    pub unsafe fn from_raw_parts(
-        parts: MoshStringRawParts,
-    ) -> Result<Self, AllocationError> {
+    pub unsafe fn from_raw_parts(parts: MoshStringRawParts) -> Result<Self, AllocationError> {
         if parts.length > parts.capacity || parts.data.is_null() {
             return Err(AllocationError::InvalidLayout {
                 size: parts.capacity,
