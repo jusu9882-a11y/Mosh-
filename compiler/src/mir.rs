@@ -1342,7 +1342,7 @@ impl Builder {
 
 #[cfg(test)]
 mod tests {
-    use super::{lower_with_ownership, InstructionKind, Terminator};
+    use super::{lower, lower_with_ownership, InstructionKind, Terminator};
     use crate::{lexer::tokenize, parser::parse};
 
     fn compile(source: &str) -> Result<super::MirModule, Vec<super::LowerError>> {
