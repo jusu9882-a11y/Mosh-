@@ -1327,8 +1327,26 @@ mod tests {
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
         crate::semantic::analyze(&program).unwrap();
-        crate::typecheck::check(&program).unwrap();
-        lower(&program)
+        let ownership = crate::typecheck::check_with_ownership(&program).unwrap();
+        super::lower_with_ownership(&program, &ownership)
+    }
+
+    #[test]
+    fn lowers_only_typechecked_string_transfers_as_move_instructions() {
+        let module = compile(
+            "function main():\n    let text: String = \"owned\"\n    print(text)\n    let next: String = text\n    return\n",
+        )
+        .unwrap();
+        let instructions = module.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| block.instructions.iter())
+            .collect::<Vec<_>>();
+        let moves = instructions
+            .iter()
+            .filter(|instruction| matches!(instruction.kind, InstructionKind::Move { .. }))
+            .count();
+        assert_eq!(moves, 1, "only the initializer transfer should move");
     }
 
     #[test]
