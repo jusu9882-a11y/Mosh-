@@ -202,6 +202,9 @@ fn run_repl() -> ExitCode {
     let mut interpreter = interpreter::Interpreter::new();
     interpreter.set_echo(true);
     let mut line = String::new();
+    // Retain accepted source for static analysis of names declared at earlier prompts.
+    // Execute only the new submission so previous side effects are never replayed.
+    let mut accepted_source = String::new();
 
     loop {
         print!(">>> ");
@@ -218,6 +221,7 @@ fn run_repl() -> ExitCode {
         if first == ":help" {
             println!("Enter Mosh expressions or statements.");
             println!("For if/else, while, for, and function blocks, finish with a blank line.");
+            println!("Each submission is parsed, semantically analyzed, and type-checked.");
             println!("Commands: :help, :quit, :q");
             continue;
         }
@@ -242,6 +246,23 @@ fn run_repl() -> ExitCode {
         }
 
         let Some(program) = parse_source("<repl>", &source) else { continue; };
+        let mut candidate_source = accepted_source.clone();
+        candidate_source.push_str(&source);
+        candidate_source.push('\n');
+        let Some(candidate_program) = parse_source("<repl history>", &candidate_source) else {
+            continue;
+        };
+        if let Err(errors) = semantic::analyze(&candidate_program) {
+            for error in errors { eprintln!("mosh: semantic error: {error}"); }
+            continue;
+        }
+        if let Err(errors) = typecheck::check(&candidate_program) {
+            for error in errors { eprintln!("mosh: type error: {error}"); }
+            continue;
+        }
+
+        // A runtime error can occur after earlier statements have had side effects.
+        accepted_source = candidate_source;
         match interpreter.execute(&program) {
             Ok(_) => {}
             Err(error) => eprintln!("mosh: runtime error: {error}"),
