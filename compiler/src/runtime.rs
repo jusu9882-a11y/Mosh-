@@ -358,6 +358,70 @@ impl MoshString {
     pub fn push_str(&mut self, value: &str) -> Result<(), AllocationError> {
         self.push_bytes(value.as_bytes())
     }
+
+    /// Transfers this string's allocation to an ABI caller.
+    ///
+    /// The returned pointer is not NUL-terminated. The caller must preserve
+    /// the descriptor and return it exactly once to from_raw_parts.
+    pub fn into_raw_parts(self) -> MoshStringRawParts {
+        use std::mem::ManuallyDrop;
+
+        let value = ManuallyDrop::new(self);
+        // SAFETY: ManuallyDrop prevents the MoshString destructor from running;
+        // this moves its sole Allocation owner out for explicit disassembly.
+        let storage = unsafe { std::ptr::read(&value.storage) };
+        let storage = ManuallyDrop::new(storage);
+        let parts = MoshStringRawParts {
+            data: storage.pointer.as_ptr(),
+            length: value.length,
+            capacity: value.capacity,
+        };
+        // MoshString allocations are currently always backed by GlobalAllocator.
+        // Dropping this Arc does not release the allocation itself.
+        unsafe { std::ptr::drop_in_place(&storage.allocator) };
+        parts
+    }
+
+    /// Reclaims a descriptor previously returned by into_raw_parts.
+    ///
+    /// # Safety
+    /// data must be the unique live allocation transferred by
+    /// MoshString::into_raw_parts, with its original capacity unchanged.
+    /// The descriptor must not have been reclaimed or freed before.
+    pub unsafe fn from_raw_parts(
+        parts: MoshStringRawParts,
+    ) -> Result<Self, AllocationError> {
+        if parts.length > parts.capacity || parts.data.is_null() {
+            return Err(AllocationError::InvalidLayout {
+                size: parts.capacity,
+                align: 1,
+            });
+        }
+        // SAFETY: the caller guarantees that data points to a live allocation
+        // of capacity bytes transferred by into_raw_parts.
+        let bytes = unsafe { std::slice::from_raw_parts(parts.data, parts.length) };
+        std::str::from_utf8(bytes).map_err(|_| AllocationError::InvalidUtf8)?;
+        let layout = Layout::from_size_align(parts.capacity.max(1), 1).map_err(|_| {
+            AllocationError::InvalidLayout {
+                size: parts.capacity,
+                align: 1,
+            }
+        })?;
+        let pointer = NonNull::new(parts.data).ok_or(AllocationError::InvalidLayout {
+            size: parts.capacity,
+            align: 1,
+        })?;
+        Ok(Self {
+            storage: Allocation {
+                pointer,
+                layout,
+                size: parts.capacity,
+                allocator: Arc::new(GlobalAllocator),
+            },
+            length: parts.length,
+            capacity: parts.capacity,
+        })
+    }
 }
 
 #[cfg(test)]
