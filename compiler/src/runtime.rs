@@ -580,7 +580,7 @@ mod tests {
     }
     #[test]
     fn mosh_string_raw_parts_round_trip_transfers_allocation_ownership() {
-        let original = MoshString::from_bytes(b"abi\\0transfer").unwrap();
+        let original = MoshString::from_bytes(b"abi\0transfer").unwrap();
         let original_pointer = original.as_ptr();
         let parts = original.into_raw_parts();
 
@@ -592,7 +592,7 @@ mod tests {
         // been read, freed, or reclaimed by another owner.
         let restored = unsafe { MoshString::from_raw_parts(parts) }.unwrap();
         assert_eq!(restored.as_ptr(), original_pointer);
-        assert_eq!(restored.to_bytes().unwrap(), b"abi\\0transfer");
+        assert_eq!(restored.to_bytes().unwrap(), b"abi\0transfer");
     }
 
     #[test]
