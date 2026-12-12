@@ -276,7 +276,7 @@ fn infer_value_type(
             InstructionKind::Load { name } => {
                 resolve_binding(name, *block, *position, bindings, flow).map(|binding| binding.ty)
             }
-            InstructionKind::Move { value } => infer_value_type(
+            InstructionKind::Move { value, .. } => infer_value_type(
                 *value,
                 definitions,
                 bindings,
@@ -640,13 +640,34 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
             }
-            InstructionKind::Move { value } => match self.value(*value) {
-                Ok(operand) => {
-                    if let Some(id) = instruction.result {
-                        self.values.insert(id, operand);
+            InstructionKind::Move { value, source } => {
+                let Some(binding) = resolve_binding(
+                    source,
+                    block_index,
+                    instruction_index,
+                    &self.bindings,
+                    &self.flow,
+                ) else {
+                    self.errors.push(error(format!(
+                        "unknown moved local '{source}' during LLVM generation"
+                    )));
+                    return;
+                };
+                match self.value(*value) {
+                    Ok(operand) => {
+                        if let Some(id) = instruction.result {
+                            if self.value_types.get(&id) == Some(&MirType::String) {
+                                let _ = writeln!(
+                                    self.output,
+                                    "  store ptr null, ptr %{}",
+                                    binding.slot
+                                );
+                            }
+                            self.values.insert(id, operand);
+                        }
                     }
+                    Err(errors) => self.errors.extend(errors),
                 }
-                Err(errors) => self.errors.extend(errors),
             },
             InstructionKind::Load { name } => {
                 let Some(binding) = resolve_binding(
