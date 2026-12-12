@@ -255,7 +255,7 @@ impl Drop for Allocation {
     }
 }
 
-/// An owned, length-aware UTF-8 byte string used by the native runtime.
+/// C-compatible ownership descriptor for transferring a MoshString across an ABI boundary.\n///\n/// The data pointer is not NUL-terminated. Consumers must use length and must\n/// return ownership exactly once with MoshString::from_raw_parts.\n#[repr(C)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct MoshStringRawParts {\n    pub data: *mut u8,\n    pub length: usize,\n    pub capacity: usize,\n}\n\n/// An owned, length-aware UTF-8 byte string used by the native runtime.
 ///
 /// The representation stores its byte length and capacity separately from
 /// the data pointer, so embedded NUL bytes are valid and no C-string scan is
