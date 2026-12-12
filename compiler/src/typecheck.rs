@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::lexer::{Span, TokenKind};
@@ -40,6 +40,19 @@ impl fmt::Display for Type {
             Self::Struct(id) => return write!(f, "structure#{id}"),
             Self::Unknown => "an unknown type",
         })
+    }
+}
+
+/// Source-level ownership decisions produced by type checking.
+/// Expression byte ranges are stable keys shared with the parser/MIR pipeline.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnershipPlan {
+    moved_expressions: HashSet<(usize, usize)>,
+}
+
+impl OwnershipPlan {
+    pub fn consumes(&self, span: Span) -> bool {
+        self.moved_expressions.contains(&(span.start, span.end))
     }
 }
 
@@ -93,10 +106,17 @@ struct Checker {
     errors: Vec<TypeError>,
     return_types: Vec<Type>,
     ownership: OwnershipState,
+    ownership_plan: OwnershipPlan,
     next_binding_id: u64,
 }
 
 pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
+    check_with_ownership(program).map(|_| ())
+}
+
+/// Type-check a program and return the exact source expressions that transfer
+/// ownership of an existing String place.
+pub fn check_with_ownership(program: &Program) -> Result<OwnershipPlan, Vec<TypeError>> {
     let mut checker = Checker::default();
     checker.push_scope();
 
@@ -187,7 +207,7 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
     }
 
     if checker.errors.is_empty() {
-        Ok(())
+        Ok(checker.ownership_plan)
     } else {
         Err(checker.errors)
     }
@@ -290,8 +310,14 @@ impl Checker {
             return;
         }
         if let Some(place) = self.place_for_expression(expression) {
-            if let Err(error) = self.ownership.move_out(place) {
-                self.ownership_error(error, expr_span(expression));
+            match self.ownership.move_out(place) {
+                Ok(()) => {
+                    let span = expr_span(expression);
+                    self.ownership_plan
+                        .moved_expressions
+                        .insert((span.start, span.end));
+                }
+                Err(error) => self.ownership_error(error, expr_span(expression)),
             }
         }
     }
