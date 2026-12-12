@@ -1328,6 +1328,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_embedded_nul_in_native_string_literals() {
+        let error = compile(
+            "function main() -> Unit:\\n    print(\\"before\\0after\\")\\n    return\\n",
+        )
+        .unwrap_err();
+        assert!(error.iter().any(|item| item.message.contains("NUL bytes")));
+    }
+
+    #[test]
     fn native_string_parameters_and_returns_use_pointer_abi() {
         let ir = compile(
             "function identity(value: String) -> String:\n    return value\nfunction decorate(value: String) -> String:\n    if value == \"hello\":\n        return \"world\"\n    return value\nfunction main() -> Int:\n    let greeting = identity(\"hello\")\n    print(decorate(greeting))\n    return 0\n",
