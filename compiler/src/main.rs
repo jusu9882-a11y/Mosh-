@@ -335,7 +335,8 @@ fn repl_fold_grouped_newlines(source: &str) -> String {
     let mut escaped = false;
     let mut comment = false;
 
-    for character in source.chars() {
+    let mut characters = source.chars().peekable();
+    while let Some(character) = characters.next() {
         if comment {
             folded.push(character);
             if character == '\n' {
@@ -358,6 +359,17 @@ fn repl_fold_grouped_newlines(source: &str) -> String {
             '"' => {
                 quote = Some(character);
                 folded.push(character);
+            }
+            '@' if depth > 0 => {
+                // A comment inside a grouped expression must not leave a
+                // physical newline token for the parser. Remove the comment
+                // and fold its terminating newline into the surrounding group.
+                for next in characters.by_ref() {
+                    if next == '\n' {
+                        folded.push(' ');
+                        break;
+                    }
+                }
             }
             '@' => {
                 comment = true;
