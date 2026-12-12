@@ -150,6 +150,7 @@ struct Analyzer {
     reference_returns: Vec<bool>,
     function_reference_returns: HashMap<String, usize>,
     function_parameter_mutability: HashMap<String, Vec<bool>>,
+    function_parameter_is_reference: HashMap<String, Vec<bool>>,
     ambiguous_reference_returns: HashSet<String>,
     incomplete_reference_returns: HashSet<String>,
 }
@@ -190,6 +191,10 @@ pub fn check_program_with_plan(program: &Program) -> Result<OwnershipPlan, Vec<S
             analyzer.function_parameter_mutability.insert(
                 name.clone(),
                 params.iter().map(|parameter| crate::parser::reference_type_parts(&parameter.ty.name).is_some_and(|(_, mutable, _)| mutable)).collect(),
+            );
+            analyzer.function_parameter_is_reference.insert(
+                name.clone(),
+                params.iter().map(|parameter| crate::parser::reference_type_parts(&parameter.ty.name).is_some()).collect(),
             );
         }
     }
@@ -376,17 +381,9 @@ impl Analyzer {
     }
 
     fn reference_origin_of_expr(&self, expr: &Expr) -> Option<ReferenceOrigin> {
-        // Only reference aliases carry a reference origin. Ordinary owned locals
-        // are moved into value parameters; treating their storage owner as a
-        // reference caused the analyzer to borrow the value after moving it.
-        let reference_alias = |place: Place| {
-            let (_, raw_id) = place.root.rsplit_once('#')?;
-            let binding_id = raw_id.parse::<u64>().ok()?;
-            self.reference_origins.get(&binding_id).cloned()
-        };
         match expr {
-            Expr::Identifier { .. } => self.place(expr).and_then(reference_alias),
-            Expr::Unary { operand, .. } => self.place(operand).and_then(reference_alias),
+            Expr::Identifier { .. } => self.place(expr).and_then(|place| self.reference_origin(&place)),
+            Expr::Unary { operand, .. } => self.place(operand).and_then(|place| self.reference_origin(&place)),
             Expr::Call { callee, arguments, .. } => {
                 let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
                 let index = *self.function_reference_returns.get(name)?;
@@ -558,28 +555,32 @@ impl Analyzer {
                                 }
                             } else { self.error("borrow requires a named place", expr_span(argument)); }
                         } else { self.transfer(argument); }
-                    } else if let Some(origin) = self.reference_origin_of_expr(argument) {
-                        self.transfer(argument);
-                        let place = Self::place_for_origin(&origin);
-                        let expects_mutable = match callee.as_ref() {
-                            Expr::Identifier { name, .. } => self.function_parameter_mutability.get(name)
-                                .and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false),
-                            _ => false,
-                        };
-                        let kind = if expects_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
-                        if expects_mutable && !self.is_mutable_place(&place) {
-                            self.error(
-                                format!("cannot exclusively borrow immutable reference origin '{}'", place.root.split('#').next().unwrap_or(&place.root)),
-                                expr_span(argument),
-                            );
-                        } else {
-                            match self.state.borrow(place, kind) {
-                                Ok(id) => {
-                                    active_borrows.push(id);
-                                    active_origins.push((origin, expr_span(argument)));
+                    } else if matches!(callee.as_ref(), Expr::Identifier { name, .. } if self.function_parameter_is_reference.get(name).and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false)) {
+                        if let Some(origin) = self.reference_origin_of_expr(argument) {
+                            self.transfer(argument);
+                            let place = Self::place_for_origin(&origin);
+                            let expects_mutable = match callee.as_ref() {
+                                Expr::Identifier { name, .. } => self.function_parameter_mutability.get(name)
+                                    .and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false),
+                                _ => false,
+                            };
+                            let kind = if expects_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
+                            if expects_mutable && !self.is_mutable_place(&place) {
+                                self.error(
+                                    format!("cannot exclusively borrow immutable reference origin '{}'", place.root.split('#').next().unwrap_or(&place.root)),
+                                    expr_span(argument),
+                                );
+                            } else {
+                                match self.state.borrow(place, kind) {
+                                    Ok(id) => {
+                                        active_borrows.push(id);
+                                        active_origins.push((origin, expr_span(argument)));
+                                    }
+                                    Err(error) => self.error(error.to_string(), expr_span(argument)),
                                 }
-                                Err(error) => self.error(error.to_string(), expr_span(argument)),
                             }
+                        } else {
+                            self.error("reference argument has no tracked input origin", expr_span(argument));
                         }
                     } else { self.transfer(argument); }
                 }
