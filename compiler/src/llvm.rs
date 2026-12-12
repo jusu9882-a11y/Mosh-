@@ -920,7 +920,8 @@ impl<'a> FunctionEmitter<'a> {
                         MirType::String => {
                             let _ = writeln!(self.output, "  %print.ptr.{} = extractvalue %MoshString {}, 0", argument.0, value);
                             let _ = writeln!(self.output, "  %print.len.{} = extractvalue %MoshString {}, 1", argument.0, value);
-                            let _ = writeln!(self.output, "  call i64 @fwrite(ptr %print.ptr.{}, i64 1, i64 %print.len.{}, ptr @stdout)", argument.0, argument.0);
+                            let _ = writeln!(self.output, "  %print.stream.{} = load ptr, ptr @stdout", argument.0);
+                            let _ = writeln!(self.output, "  call i64 @fwrite(ptr %print.ptr.{}, i64 1, i64 %print.len.{}, ptr %print.stream.{})", argument.0, argument.0, argument.0);
                         }
                         MirType::Int => {
                             let format = string_constant("%lld", self.strings);
