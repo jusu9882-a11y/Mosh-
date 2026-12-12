@@ -954,9 +954,38 @@ return is_large
     }
 
     #[test]
-    fn rejects_dynamic_for_loop_iteration() {
+    fn lowers_dynamic_range_for_loop_with_runtime_bounds() {
+        let ir = lower("function sum_to(limit: Int) -> Int:\n    let total = 0\n    for item in range(limit):\n        total = total + item\n    return total\nreturn sum_to(5)\n").unwrap();
+        assert!(ir.contains("range_cond"));
+        assert!(ir.contains("range_body"));
+        assert!(ir.contains("icmp sgt i64"));
+        assert!(ir.contains("icmp slt i64"));
+        assert!(ir.contains("@llvm.sadd.with.overflow.i64"));
+        assert!(ir.contains("range_end"));
+        assert!(ir.contains("call void @llvm.trap()"));
+    }
+
+    #[test]
+    fn lowers_range_with_negative_step_and_explicit_bounds() {
+        let ir = lower("for item in range(8, 0, -2):\n    let copy = item\nreturn 0\n").unwrap();
+        assert!(ir.contains("store i64 8"));
+        assert!(ir.contains("store i64 -2"));
+        assert!(ir.contains("icmp slt i64"));
+        assert!(ir.contains("icmp sgt i64"));
+    }
+
+    #[test]
+    fn rejects_invalid_dynamic_range_arguments() {
+        let arity = lower("for item in range():\n    let copy = item\n").unwrap_err();
+        assert!(arity.message.contains("range() expects one, two, or three"));
+        let float = lower("for item in range(1.5):\n    let copy = item\n").unwrap_err();
+        assert!(float.message.contains("range() arguments must be integers"));
+    }
+
+    #[test]
+    fn rejects_non_range_dynamic_collection_iteration() {
         let error = lower("for item in items:\n    return item\n").unwrap_err();
-        assert!(error.message.contains("dynamic iteration is not implemented"));
+        assert!(error.message.contains("native collection runtime"));
     }
 
     #[test]
