@@ -255,7 +255,10 @@ pub fn analyze_string_provenance(
                 InstructionKind::Store { name, value } => {
                     bindings.insert(
                         name.clone(),
-                        values.get(value).copied().unwrap_or(StringProvenance::Unknown),
+                        values
+                            .get(value)
+                            .copied()
+                            .unwrap_or(StringProvenance::Unknown),
                     );
                 }
                 InstructionKind::Call { name, .. }
