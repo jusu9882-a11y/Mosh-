@@ -285,6 +285,8 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
             }
         }
 
+        validate_value_dominance(function, &mut errors);
+
         for (value, span) in uses {
             if !definitions.contains(&value) {
                 errors.push(LowerError {
@@ -302,6 +304,191 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+
+/// Validate that every SSA value is defined before use and dominates every use.
+/// This prevents malformed MIR from reaching code generation with an invalid
+/// cross-block value reference.
+fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>) {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let block_count = function.blocks.len();
+    if block_count == 0 {
+        return;
+    }
+
+    let mut definitions = HashMap::<ValueId, (usize, usize)>::new();
+    let mut bindings = HashMap::<String, Vec<(usize, Option<usize>, bool)>>::new();
+    for parameter in &function.parameters {
+        bindings.entry(parameter.name.clone()).or_default().push((0, None, false));
+    }
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            if let Some(value) = instruction.result {
+                definitions.entry(value).or_insert((block_index, instruction_index));
+            }
+            if let InstructionKind::Declare { name, mutable, .. } = &instruction.kind {
+                bindings.entry(name.clone()).or_default().push((
+                    block_index, Some(instruction_index), *mutable,
+                ));
+            }
+        }
+    }
+
+    let mut predecessors = vec![Vec::<usize>::new(); block_count];
+    for (source, block) in function.blocks.iter().enumerate() {
+        let mut add_edge = |target: BlockId| {
+            let target_index = target.0 as usize;
+            if target_index < block_count && !predecessors[target_index].contains(&source) {
+                predecessors[target_index].push(source);
+            }
+        };
+        match block.terminator.as_ref() {
+            Some(Terminator::Jump(target)) => add_edge(*target),
+            Some(Terminator::Branch { then_block, else_block, .. }) => {
+                add_edge(*then_block);
+                add_edge(*else_block);
+            }
+            Some(Terminator::Return(_)) | None => {}
+        }
+    }
+
+    let mut reachable = vec![false; block_count];
+    let mut queue = VecDeque::from([0usize]);
+    reachable[0] = true;
+    while let Some(source) = queue.pop_front() {
+        let targets: Vec<usize> = match function.blocks[source].terminator.as_ref() {
+            Some(Terminator::Jump(target)) => vec![target.0 as usize],
+            Some(Terminator::Branch { then_block, else_block, .. }) =>
+                vec![then_block.0 as usize, else_block.0 as usize],
+            Some(Terminator::Return(_)) | None => Vec::new(),
+        };
+        for target in targets {
+            if target < block_count && !reachable[target] {
+                reachable[target] = true;
+                queue.push_back(target);
+            }
+        }
+    }
+
+    let reachable_set: HashSet<usize> = reachable.iter().enumerate()
+        .filter_map(|(index, is_reachable)| is_reachable.then_some(index))
+        .collect();
+    let mut dominators = vec![HashSet::<usize>::new(); block_count];
+    for index in 0..block_count {
+        dominators[index] = if reachable[index] {
+            if index == 0 { HashSet::from([0]) } else { reachable_set.clone() }
+        } else {
+            HashSet::from([index])
+        };
+    }
+    loop {
+        let mut changed = false;
+        for block in 1..block_count {
+            if !reachable[block] { continue; }
+            let incoming: Vec<usize> = predecessors[block].iter().copied()
+                .filter(|predecessor| reachable[*predecessor]).collect();
+            let mut next = if let Some(first) = incoming.first() {
+                dominators[*first].clone()
+            } else { HashSet::new() };
+            for predecessor in incoming.iter().skip(1) {
+                next.retain(|candidate| dominators[*predecessor].contains(candidate));
+            }
+            next.insert(block);
+            if next != dominators[block] {
+                dominators[block] = next;
+                changed = true;
+            }
+        }
+        if !changed { break; }
+    }
+
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            let binding_use = match &instruction.kind {
+                InstructionKind::Load { name } => Some((name, false)),
+                InstructionKind::Store { name, .. } => Some((name, true)),
+                _ => None,
+            };
+            if let Some((name, requires_mutable)) = binding_use {
+                let available = bindings.get(name).and_then(|candidates| {
+                    candidates.iter()
+                        .filter(|(definition_block, definition_position, _)| {
+                            if *definition_block == block_index {
+                                definition_position.map_or(true, |position| position < instruction_index)
+                            } else {
+                                reachable[block_index] && reachable[*definition_block]
+                                    && dominators[block_index].contains(definition_block)
+                            }
+                        })
+                        .max_by_key(|(definition_block, definition_position, _)| {
+                            (dominators[*definition_block].len(), definition_position.unwrap_or(0))
+                        })
+                });
+                match available {
+                    None => errors.push(LowerError {
+                        message: format!("MIR function '{}' reads or writes variable '{}' before declaration or outside its scope", function.name, name),
+                        span: instruction.span,
+                    }),
+                    Some((_, _, false)) if requires_mutable => errors.push(LowerError {
+                        message: format!("MIR function '{}' stores to immutable variable '{}'", function.name, name),
+                        span: instruction.span,
+                    }),
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    let mut check_use = |value: ValueId, use_block: usize, use_position: usize, span: Span| {
+        let Some((definition_block, definition_position)) = definitions.get(&value).copied() else {
+            return;
+        };
+        let valid = if definition_block == use_block {
+            definition_position < use_position
+        } else {
+            reachable[use_block] && reachable[definition_block]
+                && dominators[use_block].contains(&definition_block)
+        };
+        if !valid {
+            errors.push(LowerError {
+                message: format!("MIR function '{}' uses value {} before its definition or outside its defining block's dominance", function.name, value.0),
+                span,
+            });
+        }
+    };
+
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            let mut check = |value| check_use(value, block_index, instruction_index, instruction.span);
+            match &instruction.kind {
+                InstructionKind::Declare { value, .. } => {
+                    if let Some(value) = value { check(*value); }
+                }
+                InstructionKind::Store { value, .. } => check(*value),
+                InstructionKind::Unary { operand, .. } => check(*operand),
+                InstructionKind::Binary { left, right, .. } => { check(*left); check(*right); }
+                InstructionKind::Call { arguments, .. } => {
+                    for value in arguments { check(*value); }
+                }
+                InstructionKind::Integer(_) | InstructionKind::Float(_) |
+                InstructionKind::String(_) | InstructionKind::Boolean(_) |
+                InstructionKind::Load { .. } => {}
+            }
+        }
+        let span = block.instructions.last().map(|instruction| instruction.span)
+            .unwrap_or_else(validation_span);
+        if let Some(terminator) = &block.terminator {
+            match terminator {
+                Terminator::Branch { condition, .. } =>
+                    check_use(*condition, block_index, block.instructions.len(), span),
+                Terminator::Return(Some(value)) =>
+                    check_use(*value, block_index, block.instructions.len(), span),
+                Terminator::Jump(_) | Terminator::Return(None) => {}
+            }
+        }
     }
 }
 
@@ -908,6 +1095,24 @@ mod tests {
             "function choose(flag: Bool) -> Int:\n    if flag:\n        return 1\n    else:\n        return 2\n",
         ).unwrap();
         assert!(super::validate(&module).is_ok());
+    }
+
+    #[test]
+    fn validator_rejects_value_used_before_definition() {
+        let mut module = compile("function main():\n    let value = 1\n    print(value)\n").unwrap();
+        let instructions = &mut module.functions[0].blocks[0].instructions;
+        instructions.swap(0, 1);
+        let errors = super::validate(&module).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("uses value 0 before its definition")));
+    }
+
+    #[test]
+    fn validator_rejects_load_before_local_declaration() {
+        let mut module = compile("function main():\n    let value = 1\n    print(value)\n").unwrap();
+        let instructions = &mut module.functions[0].blocks[0].instructions;
+        instructions.swap(1, 2);
+        let errors = super::validate(&module).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("before declaration or outside its scope")));
     }
 
     #[test]
