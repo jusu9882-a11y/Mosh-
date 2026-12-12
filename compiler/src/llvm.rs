@@ -1328,6 +1328,54 @@ mod tests {
     }
 
     #[test]
+    fn native_string_parameters_and_returns_use_pointer_abi() {
+        let ir = compile(
+            "function identity(value: String) -> String:\\n    return value\\nfunction decorate(value: String) -> String:\\n    if value == \\"hello\\":\\n        return \\"world\\"\\n    return value\\nfunction main() -> Int:\\n    let greeting = identity(\\"hello\\")\\n    print(decorate(greeting))\\n    return 0\\n",
+        )
+        .unwrap();
+
+        assert!(ir.contains("define ptr @mosh_identity(ptr %arg0)"));
+        assert!(ir.contains("ret ptr %v"));
+        assert!(ir.contains("call ptr @mosh_identity(ptr"));
+        assert!(ir.contains("call ptr @mosh_decorate(ptr"));
+    }
+
+    #[test]
+    fn native_executable_passes_and_returns_string_values() {
+        use std::process::Command;
+
+        let ir = compile(
+            "function identity(value: String) -> String:\\n    return value\\nfunction main() -> Int:\\n    let greeting = identity(\\"hello\")\\n    print(greeting)\\n    return 0\\n",
+        )
+        .unwrap();
+        let base = std::env::temp_dir().join(format!("mosh-string-abi-{}", std::process::id()));
+        let ir_path = base.with_extension("ll");
+        let executable = base.with_extension("bin");
+        std::fs::write(&ir_path, ir).unwrap();
+        let compiled = Command::new("clang")
+            .arg("-x")
+            .arg("ir")
+            .arg("-O0")
+            .arg(&ir_path)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("clang must be installed for the native string ABI test");
+        assert!(
+            compiled.status.success(),
+            "clang rejected string ABI LLVM IR: {}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let executed = Command::new(&executable)
+            .output()
+            .expect("generated string ABI executable should run");
+        let _ = std::fs::remove_file(&ir_path);
+        let _ = std::fs::remove_file(&executable);
+        assert!(executed.status.success());
+        assert_eq!(String::from_utf8_lossy(&executed.stdout), "hello\\n");
+    }
+
+    #[test]
     fn native_executable_compares_strings_and_prints_escaped_text() {
         use std::process::Command;
 
