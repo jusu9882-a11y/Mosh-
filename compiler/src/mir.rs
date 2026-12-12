@@ -519,7 +519,7 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
                         check(*value);
                     }
                 }
-                InstructionKind::Store { value, .. } | InstructionKind::Move { value } => {
+                InstructionKind::Store { value, .. } | InstructionKind::Move { value, .. } => {
                     check(*value)
                 }
                 InstructionKind::Unary { operand, .. } => check(*operand),
@@ -868,6 +868,12 @@ fn type_from_name(name: &str) -> Option<MirType> {
         "Unit" => Some(MirType::Unit),
         _ => None,
     }
+}
+
+/// Lower a program without ownership transfers. Production compilation should
+/// use `lower_with_ownership` with the typechecker's ownership plan.
+pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
+    lower_with_ownership(program, &crate::typecheck::OwnershipPlan::default())
 }
 
 pub fn lower_with_ownership(
