@@ -1330,7 +1330,7 @@ mod tests {
     #[test]
     fn native_string_parameters_and_returns_use_pointer_abi() {
         let ir = compile(
-            "function identity(value: String) -> String:\\n    return value\\nfunction decorate(value: String) -> String:\\n    if value == \\"hello\\":\\n        return \\"world\\"\\n    return value\\nfunction main() -> Int:\\n    let greeting = identity(\\"hello\\")\\n    print(decorate(greeting))\\n    return 0\\n",
+            "function identity(value: String) -> String:\n    return value\nfunction decorate(value: String) -> String:\n    if value == \"hello\":\n        return \"world\"\n    return value\nfunction main() -> Int:\n    let greeting = identity(\"hello\")\n    print(decorate(greeting))\n    return 0\n",
         )
         .unwrap();
 
@@ -1345,7 +1345,7 @@ mod tests {
         use std::process::Command;
 
         let ir = compile(
-            "function identity(value: String) -> String:\\n    return value\\nfunction main() -> Int:\\n    let greeting = identity(\\"hello\")\\n    print(greeting)\\n    return 0\\n",
+            "function identity(value: String) -> String:\n    return value\nfunction main() -> Int:\n    let greeting = identity(\"hello\")\n    print(greeting)\n    return 0\n",
         )
         .unwrap();
         let base = std::env::temp_dir().join(format!("mosh-string-abi-{}", std::process::id()));
@@ -1372,7 +1372,7 @@ mod tests {
         let _ = std::fs::remove_file(&ir_path);
         let _ = std::fs::remove_file(&executable);
         assert!(executed.status.success());
-        assert_eq!(String::from_utf8_lossy(&executed.stdout), "hello\\n");
+        assert_eq!(String::from_utf8_lossy(&executed.stdout), "hello\n");
     }
 
     #[test]
