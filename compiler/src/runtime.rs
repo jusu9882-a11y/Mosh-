@@ -607,6 +607,23 @@ mod tests {
     }
 
     #[test]
+    fn mosh_string_raw_parts_round_trip_preserves_empty_zero_capacity_storage() {
+        let original = MoshString::with_capacity(0).unwrap();
+        let parts = original.into_raw_parts();
+
+        assert!(!parts.data.is_null());
+        assert_eq!(parts.length, 0);
+        assert_eq!(parts.capacity, 0);
+
+        // SAFETY: parts came directly from into_raw_parts and this is the
+        // sole reconstruction attempt for the transferred allocation.
+        let restored = unsafe { MoshString::from_raw_parts(parts) }.unwrap();
+        assert!(restored.is_empty());
+        assert_eq!(restored.capacity(), 0);
+        assert!(restored.to_bytes().unwrap().is_empty());
+    }
+
+    #[test]
     fn mosh_string_rejects_invalid_utf8_without_mutating_existing_value() {
         let mut value = MoshString::from_bytes(b"valid").unwrap();
         assert_eq!(value.push_bytes(&[0xFF]), Err(AllocationError::InvalidUtf8));
