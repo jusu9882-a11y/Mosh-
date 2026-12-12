@@ -1394,7 +1394,10 @@ mod tests {
             "function main() -> Int:\n    let first: String = \"owned\"\n    let second: String = first\n    print(second)\n    return 0\n",
         )
         .unwrap();
-        assert!(ir.contains("store ptr null, ptr %"), "move must clear source storage");
+        assert!(
+            ir.contains("store ptr null, ptr %"),
+            "move must clear source storage"
+        );
         let base = std::env::temp_dir().join(format!("mosh-string-move-{}", std::process::id()));
         let ir_path = base.with_extension("ll");
         let executable = base.with_extension("bin");
