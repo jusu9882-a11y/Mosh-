@@ -524,5 +524,4 @@ mod tests {
             Some(AllocationError::InvalidUtf8)
         );
     }
-
 }
