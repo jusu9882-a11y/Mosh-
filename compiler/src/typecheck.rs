@@ -1523,7 +1523,7 @@ function main():
 
     #[test]
     fn ownership_plan_records_moves_but_not_borrowed_prints() {
-        let source = "function main():\\n    let first: String = \\"one\\"\\n    let second: String = first\\n    print(second)\\n    return\\n";
+        let source = "function main():\n    let first: String = \"one\"\n    let second: String = first\n    print(second)\n    return\n";
         let tokens = tokenize(source).expect("source should tokenize");
         let program = parse(&tokens).expect("source should parse");
         crate::semantic::analyze(&program).expect("source should pass name resolution");
