@@ -404,6 +404,47 @@ mod tests {
     }
 
     #[test]
+    fn loop_back_edge_preserves_stable_owned_provenance() {
+        let function = MirFunction {
+            name: "looping".into(),
+            parameters: vec![MirParameter {
+                name: "text".into(),
+                ty: MirType::String,
+            }],
+            return_type: MirType::Unit,
+            blocks: vec![
+                BasicBlock {
+                    id: crate::mir::BlockId(0),
+                    instructions: vec![],
+                    terminator: Some(Terminator::Jump(crate::mir::BlockId(1))),
+                },
+                BasicBlock {
+                    id: crate::mir::BlockId(1),
+                    instructions: vec![Instruction {
+                        result: Some(ValueId(3)),
+                        kind: InstructionKind::Load {
+                            name: "text".into(),
+                        },
+                        span: span(),
+                    }],
+                    terminator: Some(Terminator::Branch {
+                        condition: ValueId(7),
+                        then_block: crate::mir::BlockId(1),
+                        else_block: crate::mir::BlockId(2),
+                    }),
+                },
+                BasicBlock {
+                    id: crate::mir::BlockId(2),
+                    instructions: vec![],
+                    terminator: Some(Terminator::Return(None)),
+                },
+            ],
+        };
+        let origins = analyze_string_provenance(&MirModule::default(), &function);
+        assert_eq!(origins[&ValueId(3)], StringProvenance::Owned);
+    }
+
+    #[test]
     fn move_marks_the_source_binding_as_transferred() {
         let function = MirFunction {
             name: "main".into(),
