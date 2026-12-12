@@ -6,9 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::mir::{
-    InstructionKind, MirFunction, MirModule, MirType, ValueId,
-};
+use crate::mir::{InstructionKind, MirFunction, MirModule, MirType, ValueId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StringProvenance {
