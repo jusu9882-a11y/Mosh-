@@ -480,6 +480,9 @@ impl Checker {
                 }).collect());
                 for (index, parameter) in params.iter().enumerate() {
                     if let Some(ty) = self.resolve_type(&parameter.ty) {
+                        if ty == Type::Unit {
+                            self.error("function parameters cannot have type Unit", parameter.ty.span);
+                        }
                         if let Some(sig) = &signature {
                             if sig.parameters.get(index).cloned() != Some(ty.clone()) {
                                 self.error(
