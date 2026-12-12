@@ -631,6 +631,16 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
             }
+            InstructionKind::Move { value } => {
+                match self.value(*value) {
+                    Ok(operand) => {
+                        if let Some(id) = instruction.result {
+                            self.values.insert(id, operand);
+                        }
+                    }
+                    Err(errors) => self.errors.extend(errors),
+                }
+            }
             InstructionKind::Load { name } => {
                 let Some(binding) = resolve_binding(
                     name,
