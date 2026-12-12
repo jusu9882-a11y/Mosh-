@@ -1,9 +1,9 @@
-use moshc::{interpreter, lexer, parser, semantic, typecheck};
+use moshc::{interpreter, lexer, llvm, mir, parser, semantic, typecheck};
 
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -13,6 +13,7 @@ fn print_help() {
     println!("USAGE:");
     println!("    mosh [repl]");
     println!("    mosh run <source.mosh>");
+    println!("    mosh build <source.mosh> [-o output]");
     println!("    mosh check <source.mosh>");
     println!("    mosh test <test.mosh>");
     println!("    mosh lex <source.mosh>");
@@ -22,8 +23,7 @@ fn print_help() {
     println!("    mosh help <command>");
     println!("    mosh --version");
     println!();
-    println!("Mosh runs source files directly in its interpreter.");
-    println!("No native compiler or executable-generation command is provided.");
+    println!("Mosh runs source files in its interpreter or builds supported programs to native executables.");
     println!("The check command runs semantic and type diagnostics.");
     println!("The test command runs a Mosh test file; use assert() for checks.");
     println!("The course command teaches Mosh step by step and runs examples.");
@@ -125,6 +125,7 @@ print(double(21))"#,
 fn print_command_help(command: &str) {
     match command {
         "run" => println!("mosh run <file.mosh>  Execute a Mosh source file."),
+        "build" => println!("mosh build <file.mosh> [-o output]  Compile a supported program with LLVM and clang."),
         "repl" => println!("mosh repl             Start the interactive interpreter."),
         "check" => println!("mosh check <file.mosh>  Parse, analyze, and type-check a file."),
         "test" => println!("mosh test <file.mosh>  Run a test file; use assert() for checks."),
@@ -184,6 +185,79 @@ fn run_file(path: &str) -> ExitCode {
     match interpreter.execute(&program) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => { eprintln!("mosh: {path}: runtime error: {error}"); ExitCode::from(1) }
+    }
+}
+
+fn run_native_build(path: &str, output: Option<&str>) -> ExitCode {
+    if !path.ends_with(".mosh") {
+        eprintln!("mosh: build expects a .mosh source file");
+        return ExitCode::from(2);
+    }
+    let source = match read_source(path) {
+        Ok(source) => source,
+        Err(code) => return code,
+    };
+    let Some(program) = parse_source(path, &source) else {
+        return ExitCode::from(1);
+    };
+    if let Err(errors) = semantic::analyze(&program) {
+        for error in errors { eprintln!("mosh: {path}: {error}"); }
+        return ExitCode::from(1);
+    }
+    let ownership = match typecheck::check_with_ownership(&program) {
+        Ok(plan) => plan,
+        Err(errors) => {
+            for error in errors { eprintln!("mosh: {path}: {error}"); }
+            return ExitCode::from(1);
+        }
+    };
+    let module = match mir::lower_with_ownership(&program, &ownership) {
+        Ok(module) => module,
+        Err(errors) => {
+            for error in errors { eprintln!("mosh: {path}: {error}"); }
+            return ExitCode::from(1);
+        }
+    };
+    let ir = match llvm::generate(&module) {
+        Ok(ir) => ir,
+        Err(errors) => {
+            for error in errors { eprintln!("mosh: {path}: {error}"); }
+            return ExitCode::from(1);
+        }
+    };
+
+    let output_path = output.map(std::path::PathBuf::from).unwrap_or_else(|| {
+        let mut path = std::path::PathBuf::from(path);
+        path.set_extension(if cfg!(windows) { "exe" } else { "" });
+        path
+    });
+    let ir_path = env::temp_dir().join(format!("mosh-build-{}.ll", std::process::id()));
+    if let Err(error) = fs::write(&ir_path, ir) {
+        eprintln!("mosh: cannot write temporary LLVM IR: {error}");
+        return ExitCode::from(1);
+    }
+    let result = Command::new("clang")
+        .arg("-x").arg("ir")
+        .arg("-O0")
+        .arg(&ir_path)
+        .arg("-o").arg(&output_path)
+        .output();
+    let _ = fs::remove_file(&ir_path);
+    match result {
+        Ok(result) if result.status.success() => {
+            println!("Built native executable: {}", output_path.display());
+            ExitCode::SUCCESS
+        }
+        Ok(result) => {
+            eprintln!("mosh: clang failed to build '{path}':");
+            eprint!("{}", String::from_utf8_lossy(&result.stderr));
+            ExitCode::from(1)
+        }
+        Err(error) => {
+            eprintln!("mosh: cannot run clang: {error}");
+            eprintln!("Install LLVM/Clang and ensure 'clang' is on PATH.");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -433,6 +507,26 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("--help") | Some("-h") => { print_help(); ExitCode::SUCCESS }
         Some("--version") | Some("-V") => { println!("mosh {VERSION}"); ExitCode::SUCCESS }
+        Some("build") => {
+            let Some(path) = args.next() else {
+                eprintln!("mosh: 'build' requires a .mosh source file");
+                ExitCode::from(2)
+            };
+            let mut output = None;
+            while let Some(argument) = args.next() {
+                if argument == "-o" || argument == "--output" {
+                    output = args.next();
+                    if output.is_none() {
+                        eprintln!("mosh: {argument} requires a path");
+                        return ExitCode::from(2);
+                    }
+                } else {
+                    eprintln!("mosh: unexpected build argument: {argument}");
+                    return ExitCode::from(2);
+                }
+            }
+            run_native_build(&path, output.as_deref())
+        },
         Some("run") => match args.next() {
             Some(path) => run_file(&path),
             None => { eprintln!("mosh: 'run' requires a .mosh file"); ExitCode::from(2) }
