@@ -870,9 +870,9 @@ fn type_from_name(name: &str) -> Option<MirType> {
     }
 }
 
-/// Lower a program without ownership transfers. Production compilation should
-/// use `lower_with_ownership` with the typechecker's ownership plan.
-pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
+/// Test-only convenience for MIR cases that do not exercise ownership.
+#[cfg(test)]
+fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
     lower_with_ownership(program, &crate::typecheck::OwnershipPlan::default())
 }
 
@@ -1342,7 +1342,7 @@ impl Builder {
 
 #[cfg(test)]
 mod tests {
-    use super::{lower, lower_with_ownership, InstructionKind, Terminator};
+    use super::{lower, InstructionKind, Terminator};
     use crate::{lexer::tokenize, parser::parse};
 
     fn compile(source: &str) -> Result<super::MirModule, Vec<super::LowerError>> {
