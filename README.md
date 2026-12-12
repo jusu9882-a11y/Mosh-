@@ -75,12 +75,41 @@ Lexical owner scopes now have explicit destruction tracking in the ownership eng
 
 ## Quick start
 
-Build the interpreter:
+### Build on Linux, Windows, or Termux
+
+Install Rust stable first. On Termux, install the build tools with `pkg install rust clang git`.
+
+Clone the repository and build the interpreter:
 
 ```sh
-cd compiler
-cargo build --bin mosh
+git clone https://github.com/jusu9882-a11y/Mosh-.git
+cd Mosh-/compiler
+cargo build --release --bin mosh
 ```
+
+On Linux or Termux, the executable is `target/release/mosh`. On Windows, it is `target\\release\\mosh.exe`.
+
+Run the included first program from the repository root:
+
+```sh
+./compiler/target/release/mosh run examples/first_program.mosh
+```
+
+On Windows PowerShell:
+
+```powershell
+.\\compiler\\target\\release\\mosh.exe run .\\examples\\first_program.mosh
+```
+
+Run the interpreter assertion tests:
+
+```sh
+./compiler/target/release/mosh test examples/test_assertions.mosh
+```
+
+Start the interactive REPL with `./compiler/target/release/mosh` (or `mosh.exe` on Windows). In the REPL, use `:help` and `:quit`.
+
+Prebuilt Linux and Windows x64 CLI binaries are uploaded as downloadable GitHub Actions artifacts for 14 days after each successful workflow run. Termux users should build natively on the phone using the commands above.
 
 Run a program:
 

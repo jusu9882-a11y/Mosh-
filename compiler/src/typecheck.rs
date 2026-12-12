@@ -112,6 +112,11 @@ struct Checker {
 }
 
 pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
+    check_with_ownership(program).map(|_| ())
+}
+
+/// Type-check a program and return source ownership decisions for MIR lowering.
+pub fn check_with_ownership(program: &Program) -> Result<crate::source_ownership::OwnershipPlan, Vec<TypeError>> {
     let mut checker = Checker::default();
     checker.push_scope();
 
@@ -164,15 +169,19 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
         checker.statement(statement);
     }
 
-    if let Err(ownership_errors) = crate::source_ownership::check_program(program) {
-        checker.errors.extend(ownership_errors.into_iter().map(|error| TypeError {
-            message: error.message,
-            span: error.span,
-        }));
-    }
+    let ownership_plan = match crate::source_ownership::check_program_with_plan(program) {
+        Ok(plan) => Some(plan),
+        Err(ownership_errors) => {
+            checker.errors.extend(ownership_errors.into_iter().map(|error| TypeError {
+                message: error.message,
+                span: error.span,
+            }));
+            None
+        }
+    };
 
     if checker.errors.is_empty() {
-        Ok(())
+        Ok(ownership_plan.expect("ownership plan exists when ownership analysis succeeds"))
     } else {
         Err(checker.errors)
     }
@@ -1840,6 +1849,22 @@ function main():
     #[test]
     fn shared_borrows_can_coexist_and_release_after_the_call() {
         assert!(checked("function inspect(a: String, b: String):\n    print(a)\n    print(b)\nlet message = \"hello\"\ninspect(&message, &message)\nprint(message)\n").is_ok());
+    }
+
+    #[test]
+    fn exposes_ownership_plan_without_changing_legacy_check_api() {
+        let tokens = crate::lexer::tokenize("let text = \"owned\"\nlet moved = text\n").unwrap();
+        let program = crate::parser::parse(&tokens).unwrap();
+        let plan = super::check_with_ownership(&program).unwrap();
+        let crate::parser::Stmt::Let { value: Some(value), .. } = &program.statements[1] else {
+            panic!("expected moved initializer");
+        };
+        let span = match value {
+            crate::parser::Expr::Identifier { span, .. } => *span,
+            _ => panic!("expected identifier initializer"),
+        };
+        assert!(plan.consumes(span));
+        assert!(super::check(&program).is_ok());
     }
 
     #[test]

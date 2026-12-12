@@ -18,6 +18,19 @@ pub struct SourceOwnershipError {
     pub span: Span,
 }
 
+/// Ownership decisions keyed by stable source byte ranges. The MIR and LLVM
+/// stages consume this plan instead of independently guessing move semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnershipPlan {
+    moved_expressions: HashSet<(usize, usize)>,
+}
+
+impl OwnershipPlan {
+    pub fn consumes(&self, span: Span) -> bool {
+        self.moved_expressions.contains(&(span.start, span.end))
+    }
+}
+
 /// A reference's provenance is the original owner, not the local parameter
 /// name used to forward it. Parameter origins are symbolic links to caller-owned
 /// values and therefore remain valid only while that parameter binding is active.
@@ -130,6 +143,7 @@ struct Analyzer {
     binding_ids: Vec<HashMap<String, u64>>,
     next_binding_id: u64,
     errors: Vec<SourceOwnershipError>,
+    ownership_plan: OwnershipPlan,
     function_returns: HashMap<String, ValueKind>,
     reference_origins: HashMap<u64, ReferenceOrigin>,
     current_functions: Vec<String>,
@@ -141,6 +155,11 @@ struct Analyzer {
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
+    check_program_with_plan(program).map(|_| ())
+}
+
+/// Analyze ownership and return the move decisions required by native lowering.
+pub fn check_program_with_plan(program: &Program) -> Result<OwnershipPlan, Vec<SourceOwnershipError>> {
     let mut analyzer = Analyzer::default();
     analyzer.scopes.push(HashMap::new());
     analyzer.mutable_scopes.push(HashSet::new());
@@ -199,7 +218,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
     for statement in &program.statements {
         analyzer.statement(statement);
     }
-    if analyzer.errors.is_empty() { Ok(()) } else { Err(analyzer.errors) }
+    if analyzer.errors.is_empty() { Ok(analyzer.ownership_plan) } else { Err(analyzer.errors) }
 }
 
 fn collect_return_expressions<'a>(body: &'a [Stmt], output: &mut Vec<&'a Expr>) {
@@ -438,6 +457,9 @@ impl Analyzer {
             if self.kind_of(expr).owns_data() {
                 if let Err(error) = self.state.move_out(place.clone()) {
                     self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
+                } else {
+                    let span = expr_span(expr);
+                    self.ownership_plan.moved_expressions.insert((span.start, span.end));
                 }
             }
         } else {
@@ -757,12 +779,27 @@ fn expr_span(expr: &Expr) -> Span {
 #[cfg(test)]
 mod tests {
     use super::check_program;
-    use crate::{lexer::tokenize, parser::parse};
+    use crate::{lexer::tokenize, parser::{parse, Stmt}};
 
     fn check(source: &str) -> Result<(), Vec<super::SourceOwnershipError>> {
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
         check_program(&program)
+    }
+
+    #[test]
+    fn ownership_plan_marks_only_owned_place_transfers() {
+        let tokens = tokenize("let text = \"owned\"\nlet moved = text\nprint(moved)\n").unwrap();
+        let program = parse(&tokens).unwrap();
+        let plan = super::check_program_with_plan(&program).unwrap();
+        let Stmt::Let { value: Some(value), .. } = &program.statements[1] else {
+            panic!("expected second binding initializer");
+        };
+        assert!(plan.consumes(super::expr_span(value)));
+        let Stmt::Expression { expression, .. } = &program.statements[2] else {
+            panic!("expected print expression");
+        };
+        assert!(!plan.consumes(super::expr_span(expression)));
     }
 
     #[test]

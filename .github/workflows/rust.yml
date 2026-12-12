@@ -37,6 +37,8 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I include tests/c_abi_smoke.c -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/c_abi_smoke
           target/c_abi_smoke
+      - name: Run first interpreter program
+        run: cargo run --bin mosh -- run ../examples/first_program.mosh
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
       - name: Run Mosh assertion test file
@@ -79,3 +81,30 @@ jobs:
           output=$(printf 'mut n = 0\nwhile n < 2:\n    n = n + 1\n\nn\n:quit\n' | cargo run --quiet --bin mosh)
           printf '%s\n' "$output"
           grep -q '2' <<< "$output"
+
+  cli-binaries:
+    name: Build downloadable interpreter (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: mosh-linux-x64
+            binary: compiler/target/release/mosh
+          - os: windows-latest
+            artifact: mosh-windows-x64
+            binary: compiler/target/release/mosh.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Mosh interpreter
+        working-directory: compiler
+        run: cargo build --release --bin mosh
+      - name: Upload interpreter binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error
+          retention-days: 14
