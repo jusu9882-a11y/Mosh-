@@ -276,6 +276,9 @@ fn infer_value_type(
             InstructionKind::Load { name } => {
                 resolve_binding(name, *block, *position, bindings, flow).map(|binding| binding.ty)
             }
+            InstructionKind::Move { value } => infer_value_type(
+                *value, definitions, bindings, flow, signatures, cache, active,
+            ),
             InstructionKind::Unary { operator, operand } => {
                 let operand_type = infer_value_type(
                     *operand,
