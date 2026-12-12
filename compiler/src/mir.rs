@@ -200,12 +200,12 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                     InstructionKind::Call { arguments, .. } => {
                         uses.extend(arguments.iter().copied().map(|v| (v, instruction.span)));
                     }
+                    InstructionKind::Move { value } => uses.push((*value, instruction.span)),
                     InstructionKind::Integer(_)
                     | InstructionKind::Float(_)
                     | InstructionKind::String(_)
                     | InstructionKind::Boolean(_)
-                    | InstructionKind::Load { .. }
-                | InstructionKind::Move { .. } => {}
+                    | InstructionKind::Load { .. } => {}
                 }
             }
 
@@ -518,7 +518,7 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
                         check(*value);
                     }
                 }
-                InstructionKind::Store { value, .. } => check(*value),
+                InstructionKind::Store { value, .. } | InstructionKind::Move { value } => check(*value),
                 InstructionKind::Unary { operand, .. } => check(*operand),
                 InstructionKind::Binary { left, right, .. } => {
                     check(*left);
