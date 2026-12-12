@@ -199,21 +199,29 @@ fn repl_needs_continuation(source: &str) -> bool {
     let mut round = 0_i32;
     let mut square = 0_i32;
     let mut curly = 0_i32;
-    let mut quote: Option<char> = None;
+    let mut in_string = false;
     let mut escaped = false;
+    let mut in_comment = false;
     for ch in source.chars() {
-        if let Some(delimiter) = quote {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_string {
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
-            } else if ch == delimiter {
-                quote = None;
+            } else if ch == '"' {
+                in_string = false;
             }
             continue;
         }
         match ch {
-            '"' => quote = Some(ch),
+            '@' => in_comment = true,
+            '"' => in_string = true,
             '(' => round += 1,
             ')' => round -= 1,
             '[' => square += 1,
@@ -223,19 +231,18 @@ fn repl_needs_continuation(source: &str) -> bool {
             _ => {}
         }
     }
-    if quote.is_some() || round > 0 || square > 0 || curly > 0 {
+    if in_string || round > 0 || square > 0 || curly > 0 {
         return true;
     }
     let trimmed = source.trim_end();
-    trimmed.ends_with(':')
-        || trimmed.ends_with(',')
-        || trimmed.ends_with('+')
-        || trimmed.ends_with('-')
-        || trimmed.ends_with('*')
-        || trimmed.ends_with('/')
-        || trimmed.ends_with('=')
-        || trimmed.ends_with("and")
-        || trimmed.ends_with("or")
+    if trimmed.ends_with([':', ',', '+', '-', '*', '/', '=']) {
+        return true;
+    }
+    let last_word = trimmed
+        .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .next()
+        .unwrap_or("");
+    matches!(last_word, "and" | "or")
 }
 
 fn run_repl() -> ExitCode {
@@ -348,7 +355,7 @@ fn repl_fold_grouped_newlines(source: &str) -> String {
             continue;
         }
         match character {
-            '"' | '\'' => {
+            '"' => {
                 quote = Some(character);
                 folded.push(character);
             }
