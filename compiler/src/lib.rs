@@ -14,6 +14,7 @@ pub mod jni_bridge;
 pub mod layout;
 pub mod lexer;
 pub mod module_registry;
+pub mod mir;
 pub mod ownership;
 pub mod runtime;
 pub mod parser;
