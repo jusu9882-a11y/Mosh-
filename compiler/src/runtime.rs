@@ -253,7 +253,6 @@ impl Drop for Allocation {
     }
 }
 
-
 /// An owned, length-aware UTF-8 byte string used by the native runtime.
 ///
 /// The representation stores its byte length and capacity separately from
@@ -318,13 +317,14 @@ impl MoshString {
 
     /// Ensures room for at least additional more bytes.
     pub fn reserve(&mut self, additional: usize) -> Result<(), AllocationError> {
-        let required = self.length.checked_add(additional).ok_or(
-            AllocationError::OutOfBounds {
+        let required = self
+            .length
+            .checked_add(additional)
+            .ok_or(AllocationError::OutOfBounds {
                 offset: self.length,
                 length: additional,
                 allocation_size: self.capacity,
-            },
-        )?;
+            })?;
         if required <= self.capacity {
             return Ok(());
         }
@@ -501,5 +501,4 @@ mod tests {
         assert_eq!(moved.as_ptr(), pointer);
         assert_eq!(moved.to_bytes().unwrap(), b"move me");
     }
-
 }
