@@ -552,6 +552,9 @@ impl Checker {
                 if type_contains_reference(&final_type) {
                     self.error("references cannot be stored in local variables; pass the returned reference directly to a call", *span);
                 }
+                if final_type == Type::Unit {
+                    self.error("local bindings cannot have type Unit", *span);
+                }
                 self.define(
                     name,
                     Variable {
