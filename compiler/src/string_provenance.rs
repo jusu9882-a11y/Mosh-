@@ -54,7 +54,11 @@ pub fn analyze_string_provenance(
                     predecessors[target].push(from);
                 }
             }
-            Some(Terminator::Branch { then_block, else_block, .. }) => {
+            Some(Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            }) => {
                 for target in [then_block, else_block] {
                     let target = target.0 as usize;
                     if target < block_count && !predecessors[target].contains(&from) {
@@ -101,11 +105,19 @@ pub fn analyze_string_provenance(
                             .copied()
                             .unwrap_or(StringProvenance::Unknown);
                         let same = available.iter().all(|state| {
-                            state.get(&name).copied().unwrap_or(StringProvenance::Unknown) == first
+                            state
+                                .get(&name)
+                                .copied()
+                                .unwrap_or(StringProvenance::Unknown)
+                                == first
                         });
                         merged.insert(
                             name,
-                            if same { first } else { StringProvenance::Unknown },
+                            if same {
+                                first
+                            } else {
+                                StringProvenance::Unknown
+                            },
                         );
                     }
                     incoming[index] = Some(merged);
@@ -129,9 +141,9 @@ pub fn analyze_string_provenance(
                             values.insert(
                                 result,
                                 bindings
-                                .get(name)
-                                .copied()
-                                .unwrap_or(StringProvenance::Unknown),
+                                    .get(name)
+                                    .copied()
+                                    .unwrap_or(StringProvenance::Unknown),
                             );
                         }
                     }
@@ -155,14 +167,17 @@ pub fn analyze_string_provenance(
                     InstructionKind::Declare { name, value, .. } => {
                         if let Some(value) = value {
                             let origin = values
-                            .get(value)
-                            .copied()
-                            .unwrap_or(StringProvenance::Unknown);
+                                .get(value)
+                                .copied()
+                                .unwrap_or(StringProvenance::Unknown);
                             bindings.insert(name.clone(), origin);
                         }
                     }
                     InstructionKind::Store { name, value } => {
-                        let origin = values.get(value).copied().unwrap_or(StringProvenance::Unknown);
+                        let origin = values
+                            .get(value)
+                            .copied()
+                            .unwrap_or(StringProvenance::Unknown);
                         bindings.insert(name.clone(), origin);
                     }
                     InstructionKind::Call { name, .. }
@@ -202,12 +217,18 @@ pub fn analyze_string_provenance(
                     if let Some(result) = instruction.result {
                         values.insert(
                             result,
-                            bindings.get(name).copied().unwrap_or(StringProvenance::Unknown),
+                            bindings
+                                .get(name)
+                                .copied()
+                                .unwrap_or(StringProvenance::Unknown),
                         );
                     }
                 }
                 InstructionKind::Move { value, source } => {
-                    let origin = values.get(value).copied().unwrap_or(StringProvenance::Unknown);
+                    let origin = values
+                        .get(value)
+                        .copied()
+                        .unwrap_or(StringProvenance::Unknown);
                     if let Some(result) = instruction.result {
                         values.insert(
                             result,
@@ -224,7 +245,10 @@ pub fn analyze_string_provenance(
                     if let Some(value) = value {
                         bindings.insert(
                             name.clone(),
-                            values.get(value).copied().unwrap_or(StringProvenance::Unknown),
+                            values
+                                .get(value)
+                                .copied()
+                                .unwrap_or(StringProvenance::Unknown),
                         );
                     }
                 }
@@ -392,7 +416,9 @@ mod tests {
                     id: crate::mir::BlockId(3),
                     instructions: vec![Instruction {
                         result: Some(ValueId(2)),
-                        kind: InstructionKind::Load { name: "text".into() },
+                        kind: InstructionKind::Load {
+                            name: "text".into(),
+                        },
                         span: span(),
                     }],
                     terminator: Some(Terminator::Return(None)),
