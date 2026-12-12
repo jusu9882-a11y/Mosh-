@@ -281,7 +281,15 @@ fn infer_value_type(
             InstructionKind::Load { name } => {
                 resolve_binding(name, *block, *position, bindings, flow).map(|binding| binding.ty)
             }
-
+            InstructionKind::Move { value, .. } => infer_value_type(
+                *value,
+                definitions,
+                bindings,
+                flow,
+                signatures,
+                cache,
+                active,
+            ),
             InstructionKind::Unary { operator, operand } => {
                 let operand_type = infer_value_type(
                     *operand,
@@ -631,6 +639,35 @@ impl<'a> FunctionEmitter<'a> {
                         }
                         Err(errors) => self.errors.extend(errors),
                     }
+                }
+            }
+            InstructionKind::Move { value, source } => {
+                let Some(binding) = resolve_binding(
+                    source,
+                    block_index,
+                    instruction_index,
+                    &self.bindings,
+                    &self.flow,
+                ) else {
+                    self.errors.push(error(format!(
+                        "unknown moved local '{source}' during LLVM generation"
+                    )));
+                    return;
+                };
+                match self.value(*value) {
+                    Ok(operand) => {
+                        if let Some(id) = instruction.result {
+                            if self.value_types.get(&id) == Some(&MirType::String) {
+                                let _ = writeln!(
+                                    self.output,
+                                    "  store %MoshString zeroinitializer, ptr %{}",
+                                    binding.slot
+                                );
+                            }
+                            self.values.insert(id, operand);
+                        }
+                    }
+                    Err(errors) => self.errors.extend(errors),
                 }
             }
             InstructionKind::Load { name } => {
@@ -1189,8 +1226,8 @@ mod tests {
         let tokens = lexer::tokenize(source).unwrap();
         let program = parser::parse(&tokens).unwrap();
         semantic::analyze(&program).unwrap();
-        typecheck::check(&program).unwrap();
-        let module = mir::lower(&program).unwrap();
+        let ownership = typecheck::check_with_ownership(&program).unwrap();
+        let module = mir::lower_with_ownership(&program, &ownership).unwrap();
         generate(&module)
     }
 
