@@ -1,5 +1,4 @@
 @ First program: run this with "mosh run examples/first_program.mosh".
-let language = "Mosh"
 mut total = 0
 
 for number in range(1, 6):
