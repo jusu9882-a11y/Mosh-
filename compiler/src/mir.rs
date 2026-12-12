@@ -26,6 +26,10 @@ pub enum InstructionKind {
     Load {
         name: String,
     },
+    Move {
+        value: ValueId,
+        source: String,
+    },
     Declare {
         name: String,
         mutable: bool,
@@ -197,6 +201,7 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                     InstructionKind::Call { arguments, .. } => {
                         uses.extend(arguments.iter().copied().map(|v| (v, instruction.span)));
                     }
+                    InstructionKind::Move { value, .. } => uses.push((*value, instruction.span)),
                     InstructionKind::Integer(_)
                     | InstructionKind::Float(_)
                     | InstructionKind::String(_)
@@ -514,7 +519,9 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
                         check(*value);
                     }
                 }
-                InstructionKind::Store { value, .. } => check(*value),
+                InstructionKind::Store { value, .. } | InstructionKind::Move { value, .. } => {
+                    check(*value)
+                }
                 InstructionKind::Unary { operand, .. } => check(*operand),
                 InstructionKind::Binary { left, right, .. } => {
                     check(*left);
@@ -616,6 +623,9 @@ fn validate_instruction_types(
                 InstructionKind::String(_) => Some(MirType::String),
                 InstructionKind::Boolean(_) => Some(MirType::Bool),
                 InstructionKind::Load { .. } => None,
+                InstructionKind::Move { value, .. } => {
+                    infer_type(*value, definitions, signatures, cache, active)
+                }
                 InstructionKind::Unary { operator, operand } => {
                     let operand_type =
                         infer_type(*operand, definitions, signatures, cache, active)?;
@@ -792,6 +802,7 @@ fn validate_instruction_types(
                 | InstructionKind::String(_)
                 | InstructionKind::Boolean(_)
                 | InstructionKind::Load { .. }
+                | InstructionKind::Move { .. }
                 | InstructionKind::Declare { .. }
                 | InstructionKind::Store { .. } => {}
             }
@@ -859,12 +870,24 @@ fn type_from_name(name: &str) -> Option<MirType> {
     }
 }
 
-pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
+/// Test-only convenience for MIR cases that do not exercise ownership.
+#[cfg(test)]
+fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
+    lower_with_ownership(program, &crate::typecheck::OwnershipPlan::default())
+}
+
+pub fn lower_with_ownership(
+    program: &Program,
+    ownership: &crate::typecheck::OwnershipPlan,
+) -> Result<MirModule, Vec<LowerError>> {
     let mut module = MirModule::default();
     let mut errors = Vec::new();
     let mut top_level = Vec::new();
 
     for statement in &program.statements {
+        if let Stmt::Struct { .. } = statement {
+            continue;
+        }
         if let Stmt::Function {
             name,
             params,
@@ -905,7 +928,7 @@ pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
                 None => MirType::Unit,
             };
             if valid {
-                match Builder::new(name.clone(), parameters, result).body(body) {
+                match Builder::new(name.clone(), parameters, result, ownership).body(body) {
                     Ok(function) => module.functions.push(function),
                     Err(mut found) => errors.append(&mut found),
                 }
@@ -918,7 +941,9 @@ pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
     }
 
     if !top_level.is_empty() {
-        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit).body(&top_level) {
+        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit, ownership)
+            .body(&top_level)
+        {
             Ok(function) => module.functions.insert(0, function),
             Err(mut found) => errors.append(&mut found),
         }
@@ -935,9 +960,15 @@ struct Builder {
     function: MirFunction,
     next_value: u32,
     errors: Vec<LowerError>,
+    ownership: crate::typecheck::OwnershipPlan,
 }
 impl Builder {
-    fn new(name: String, parameters: Vec<MirParameter>, return_type: MirType) -> Self {
+    fn new(
+        name: String,
+        parameters: Vec<MirParameter>,
+        return_type: MirType,
+        ownership: &crate::typecheck::OwnershipPlan,
+    ) -> Self {
         Self {
             function: MirFunction {
                 name,
@@ -951,6 +982,7 @@ impl Builder {
             },
             next_value: 0,
             errors: Vec::new(),
+            ownership: ownership.clone(),
         }
     }
     fn block(&mut self) -> BlockId {
@@ -1039,6 +1071,10 @@ impl Builder {
     }
     fn statement(&mut self, statement: &Stmt, current: BlockId) -> BlockId {
         match statement {
+            Stmt::Struct { span, .. } => {
+                self.error("nested structure declarations are not supported", *span);
+                current
+            }
             Stmt::Let {
                 name,
                 mutable,
@@ -1201,12 +1237,34 @@ impl Builder {
             Expr::Boolean { value, span } => {
                 self.emit(block, InstructionKind::Boolean(*value), *span, true)
             }
-            Expr::Identifier { name, span } => self.emit(
-                block,
-                InstructionKind::Load { name: name.clone() },
-                *span,
-                true,
-            ),
+            Expr::Identifier { name, span } => {
+                let loaded = self.emit(
+                    block,
+                    InstructionKind::Load { name: name.clone() },
+                    *span,
+                    true,
+                )?;
+                if self.ownership.consumes(*span) {
+                    self.emit(
+                        block,
+                        InstructionKind::Move {
+                            value: loaded,
+                            source: name.clone(),
+                        },
+                        *span,
+                        true,
+                    )
+                } else {
+                    Some(loaded)
+                }
+            }
+            Expr::StructLiteral { name, span, .. } => {
+                self.error(
+                    format!("structure value '{name}' is not yet supported by MIR lowering"),
+                    *span,
+                );
+                None
+            }
             Expr::Unary {
                 operator,
                 operand,
@@ -1291,8 +1349,26 @@ mod tests {
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
         crate::semantic::analyze(&program).unwrap();
-        crate::typecheck::check(&program).unwrap();
-        lower(&program)
+        let ownership = crate::typecheck::check_with_ownership(&program).unwrap();
+        super::lower_with_ownership(&program, &ownership)
+    }
+
+    #[test]
+    fn lowers_only_typechecked_string_transfers_as_move_instructions() {
+        let module = compile(
+            "function main():\n    let text: String = \"owned\"\n    print(text)\n    let next: String = text\n    return\n",
+        )
+        .unwrap();
+        let instructions = module.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| block.instructions.iter())
+            .collect::<Vec<_>>();
+        let moves = instructions
+            .iter()
+            .filter(|instruction| matches!(instruction.kind, InstructionKind::Move { .. }))
+            .count();
+        assert_eq!(moves, 1, "only the initializer transfer should move");
     }
 
     #[test]
@@ -1339,7 +1415,9 @@ mod tests {
     fn lowering_can_still_construct_a_module_initializer_for_internal_use() {
         let tokens = tokenize("let answer: Int = 42\nprint(answer)\n").unwrap();
         let program = parse(&tokens).unwrap();
-        let module = lower(&program).unwrap();
+        let module =
+            super::lower_with_ownership(&program, &crate::typecheck::OwnershipPlan::default())
+                .unwrap();
         assert_eq!(module.functions[0].name, "__mosh_init");
     }
 
