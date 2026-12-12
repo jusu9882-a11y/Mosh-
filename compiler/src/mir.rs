@@ -518,7 +518,9 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
                         check(*value);
                     }
                 }
-                InstructionKind::Store { value, .. } | InstructionKind::Move { value } => check(*value),
+                InstructionKind::Store { value, .. } | InstructionKind::Move { value } => {
+                    check(*value)
+                }
                 InstructionKind::Unary { operand, .. } => check(*operand),
                 InstructionKind::Binary { left, right, .. } => {
                     check(*left);
@@ -620,7 +622,9 @@ fn validate_instruction_types(
                 InstructionKind::String(_) => Some(MirType::String),
                 InstructionKind::Boolean(_) => Some(MirType::Bool),
                 InstructionKind::Load { .. } => None,
-                InstructionKind::Move { value } => infer_type(*value, definitions, signatures, cache, active),
+                InstructionKind::Move { value } => {
+                    infer_type(*value, definitions, signatures, cache, active)
+                }
                 InstructionKind::Unary { operator, operand } => {
                     let operand_type =
                         infer_type(*operand, definitions, signatures, cache, active)?;
@@ -934,7 +938,9 @@ pub fn lower_with_ownership(
     }
 
     if !top_level.is_empty() {
-        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit, ownership).body(&top_level) {
+        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit, ownership)
+            .body(&top_level)
+        {
             Ok(function) => module.functions.insert(0, function),
             Err(mut found) => errors.append(&mut found),
         }
@@ -954,7 +960,12 @@ struct Builder {
     ownership: crate::typecheck::OwnershipPlan,
 }
 impl Builder {
-    fn new(name: String, parameters: Vec<MirParameter>, return_type: MirType, ownership: &crate::typecheck::OwnershipPlan) -> Self {
+    fn new(
+        name: String,
+        parameters: Vec<MirParameter>,
+        return_type: MirType,
+        ownership: &crate::typecheck::OwnershipPlan,
+    ) -> Self {
         Self {
             function: MirFunction {
                 name,
@@ -1235,7 +1246,7 @@ impl Builder {
                 } else {
                     Some(loaded)
                 }
-            },
+            }
             Expr::StructLiteral { name, span, .. } => {
                 self.error(
                     format!("structure value '{name}' is not yet supported by MIR lowering"),
