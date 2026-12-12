@@ -112,6 +112,11 @@ struct Checker {
 }
 
 pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
+    check_with_ownership(program).map(|_| ())
+}
+
+/// Type-check a program and return source ownership decisions for MIR lowering.
+pub fn check_with_ownership(program: &Program) -> Result<crate::source_ownership::OwnershipPlan, Vec<TypeError>> {
     let mut checker = Checker::default();
     checker.push_scope();
 
@@ -164,15 +169,19 @@ pub fn check(program: &Program) -> Result<(), Vec<TypeError>> {
         checker.statement(statement);
     }
 
-    if let Err(ownership_errors) = crate::source_ownership::check_program(program) {
-        checker.errors.extend(ownership_errors.into_iter().map(|error| TypeError {
-            message: error.message,
-            span: error.span,
-        }));
-    }
+    let ownership_plan = match crate::source_ownership::check_program_with_plan(program) {
+        Ok(plan) => Some(plan),
+        Err(ownership_errors) => {
+            checker.errors.extend(ownership_errors.into_iter().map(|error| TypeError {
+                message: error.message,
+                span: error.span,
+            }));
+            None
+        }
+    };
 
     if checker.errors.is_empty() {
-        Ok(())
+        Ok(ownership_plan.expect("ownership plan exists when ownership analysis succeeds"))
     } else {
         Err(checker.errors)
     }
