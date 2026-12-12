@@ -1168,8 +1168,8 @@ mod tests {
         let tokens = lexer::tokenize(source).unwrap();
         let program = parser::parse(&tokens).unwrap();
         semantic::analyze(&program).unwrap();
-        typecheck::check(&program).unwrap();
-        let module = mir::lower(&program).unwrap();
+        let ownership = typecheck::check_with_ownership(&program).unwrap();
+        let module = mir::lower_with_ownership(&program, &ownership).unwrap();
         generate(&module)
     }
 
