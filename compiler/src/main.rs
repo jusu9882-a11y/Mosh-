@@ -6,7 +6,7 @@ pub mod ownership;
 mod parser;
 pub mod runtime;
 mod semantic;
-mod string_provenance;
+pub mod string_provenance;
 mod typecheck;
 
 use std::env;
