@@ -28,6 +28,7 @@ pub enum InstructionKind {
     },
     Move {
         value: ValueId,
+        source: String,
     },
     Declare {
         name: String,
@@ -200,7 +201,7 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                     InstructionKind::Call { arguments, .. } => {
                         uses.extend(arguments.iter().copied().map(|v| (v, instruction.span)));
                     }
-                    InstructionKind::Move { value } => uses.push((*value, instruction.span)),
+                    InstructionKind::Move { value, .. } => uses.push((*value, instruction.span)),
                     InstructionKind::Integer(_)
                     | InstructionKind::Float(_)
                     | InstructionKind::String(_)
@@ -622,7 +623,7 @@ fn validate_instruction_types(
                 InstructionKind::String(_) => Some(MirType::String),
                 InstructionKind::Boolean(_) => Some(MirType::Bool),
                 InstructionKind::Load { .. } => None,
-                InstructionKind::Move { value } => {
+                InstructionKind::Move { value, .. } => {
                     infer_type(*value, definitions, signatures, cache, active)
                 }
                 InstructionKind::Unary { operator, operand } => {
@@ -1238,7 +1239,15 @@ impl Builder {
                     true,
                 )?;
                 if self.ownership.consumes(*span) {
-                    self.emit(block, InstructionKind::Move { value: loaded }, *span, true)
+                    self.emit(
+                        block,
+                        InstructionKind::Move {
+                            value: loaded,
+                            source: name.clone(),
+                        },
+                        *span,
+                        true,
+                    )
                 } else {
                     Some(loaded)
                 }
