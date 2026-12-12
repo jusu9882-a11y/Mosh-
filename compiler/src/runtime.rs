@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn reclaiming_invalid_utf8_raw_parts_returns_error_and_consumes_allocation() {
         let original = MoshString::from_bytes(b"x").unwrap();
-        let mut parts = original.into_raw_parts();
+        let parts = original.into_raw_parts();
 
         // SAFETY: this is the unique transferred allocation and byte zero is
         // within its one-byte capacity.
