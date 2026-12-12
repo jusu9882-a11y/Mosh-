@@ -55,29 +55,36 @@ fn run_course(workspace: Option<&str>) -> ExitCode {
         (
             "1. Values, variables, and arithmetic",
             "Use let for an immutable binding and mut for a value you want to change.",
-            "let answer = 6 * 7\\nprint(answer)",
+            r#"let answer = 6 * 7
+print(answer)"#,
         ),
         (
             "2. Conditions",
             "An if statement runs its indented body when its condition is true.",
-            "if 10 > 3:\\n    print(\\"Conditions work\\")",
+            r#"if 10 > 3:
+    print("Conditions work")"#,
         ),
         (
             "3. Loops",
             "range(1, 6) produces the numbers 1 through 5. A for loop visits each value.",
-            "mut total = 0\\nfor number in range(1, 6):\\n    total = total + number\\nprint(total)",
+            r#"mut total = 0
+for number in range(1, 6):
+    total = total + number
+print(total)"#,
         ),
         (
             "4. Functions",
             "Functions group reusable instructions and can return a result.",
-            "function double(value):\\n    return value * 2\\nprint(double(21))",
+            r#"function double(value):
+    return value * 2
+print(double(21))"#,
         ),
     ];
 
     let stdin = io::stdin();
     let mut input = String::new();
     for (title, explanation, source) in lessons {
-        println!("\\n{title}\\n{explanation}\\nExample:");
+        println!("\n{title}\n{explanation}\nExample:");
         println!("{source}");
         let Some(program) = parse_source("<course example>", source) else {
             return ExitCode::from(1);
@@ -111,7 +118,7 @@ fn run_course(workspace: Option<&str>) -> ExitCode {
             }
         }
     }
-    println!("\\nCourse introduction complete. Try 'mosh --help' or create your own .mosh file.");
+    println!("\nCourse introduction complete. Try 'mosh --help' or create your own .mosh file.");
     ExitCode::SUCCESS
 }
 
