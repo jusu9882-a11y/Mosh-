@@ -17,12 +17,118 @@ fn print_help() {
     println!("    mosh test <test.mosh>");
     println!("    mosh lex <source.mosh>");
     println!("    mosh parse <source.mosh>");
+    println!("    mosh course [directory]");
+    println!("    mosh -c [directory]       Start the interactive Mosh course");
+    println!("    mosh help <command>");
     println!("    mosh --version");
     println!();
     println!("Mosh runs source files directly in its interpreter.");
     println!("No native compiler or executable-generation command is provided.");
     println!("The check command runs semantic and type diagnostics.");
     println!("The test command runs a Mosh test file; use assert() for checks.");
+    println!("The course command teaches Mosh step by step and runs examples.");
+    println!("Use 'mosh -c .' to start the course in the current directory.");
+}
+
+
+fn run_course(workspace: Option<&str>) -> ExitCode {
+    let directory = workspace.unwrap_or(".");
+    match fs::metadata(directory) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            eprintln!("mosh: course workspace is not a directory: {directory}");
+            return ExitCode::from(2);
+        }
+        Err(error) => {
+            eprintln!("mosh: cannot open course workspace '{directory}': {error}");
+            return ExitCode::from(1);
+        }
+    }
+
+    println!("Mosh interactive course");
+    println!("Workspace: {}", fs::canonicalize(directory)
+        .unwrap_or_else(|_| directory.into()).display());
+    println!("Learn the language with short lessons and runnable examples.");
+    println!("Press Enter for the next lesson, or type q then Enter to quit.");
+
+    let lessons: [(&str, &str, &str); 4] = [
+        (
+            "1. Values, variables, and arithmetic",
+            "Use let for an immutable binding and mut for a value you want to change.",
+            "let answer = 6 * 7\\nprint(answer)",
+        ),
+        (
+            "2. Conditions",
+            "An if statement runs its indented body when its condition is true.",
+            "if 10 > 3:\\n    print(\\"Conditions work\\")",
+        ),
+        (
+            "3. Loops",
+            "range(1, 6) produces the numbers 1 through 5. A for loop visits each value.",
+            "mut total = 0\\nfor number in range(1, 6):\\n    total = total + number\\nprint(total)",
+        ),
+        (
+            "4. Functions",
+            "Functions group reusable instructions and can return a result.",
+            "function double(value):\\n    return value * 2\\nprint(double(21))",
+        ),
+    ];
+
+    let stdin = io::stdin();
+    let mut input = String::new();
+    for (title, explanation, source) in lessons {
+        println!("\\n{title}\\n{explanation}\\nExample:");
+        println!("{source}");
+        let Some(program) = parse_source("<course example>", source) else {
+            return ExitCode::from(1);
+        };
+        if let Err(errors) = semantic::analyze(&program) {
+            for error in errors { eprintln!("mosh: course example: {error}"); }
+            return ExitCode::from(1);
+        }
+        if let Err(errors) = typecheck::check(&program) {
+            for error in errors { eprintln!("mosh: course example: {error}"); }
+            return ExitCode::from(1);
+        }
+        let mut runtime = interpreter::Interpreter::new();
+        if let Err(error) = runtime.execute(&program) {
+            eprintln!("mosh: course example runtime error: {error}");
+            return ExitCode::from(1);
+        }
+        print!("Press Enter to continue (q to quit): ");
+        if io::stdout().flush().is_err() { return ExitCode::from(1); }
+        input.clear();
+        match stdin.lock().read_line(&mut input) {
+            Ok(0) => return ExitCode::SUCCESS,
+            Ok(_) if input.trim().eq_ignore_ascii_case("q") => {
+                println!("Course paused. Run 'mosh -c .' to start again.");
+                return ExitCode::SUCCESS;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("mosh: course input error: {error}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    println!("\\nCourse introduction complete. Try 'mosh --help' or create your own .mosh file.");
+    ExitCode::SUCCESS
+}
+
+fn print_command_help(command: &str) {
+    match command {
+        "run" => println!("mosh run <file.mosh>  Execute a Mosh source file."),
+        "repl" => println!("mosh repl             Start the interactive interpreter."),
+        "check" => println!("mosh check <file.mosh>  Parse, analyze, and type-check a file."),
+        "test" => println!("mosh test <file.mosh>  Run a test file; use assert() for checks."),
+        "course" | "-c" => println!("mosh -c [directory]   Start the interactive Mosh course."),
+        "lex" => println!("mosh lex <file.mosh>   Print lexer tokens."),
+        "parse" => println!("mosh parse <file.mosh>  Print the parsed syntax tree."),
+        _ => {
+            eprintln!("mosh: no help available for '{command}'");
+            println!("Run 'mosh --help' to see all commands.");
+        }
+    }
 }
 
 fn read_source(path: &str) -> Result<String, ExitCode> {
@@ -186,6 +292,14 @@ fn main() -> ExitCode {
             None => { eprintln!("mosh: 'run' requires a .mosh file"); ExitCode::from(2) }
         },
         Some("repl") => run_repl(),
+        Some("-c") | Some("course") => {
+            let workspace = args.next();
+            run_course(workspace.as_deref())
+        }
+        Some("help") => match args.next() {
+            Some(command) => { print_command_help(&command); ExitCode::SUCCESS }
+            None => { print_help(); ExitCode::SUCCESS }
+        },
         Some("lex") => match args.next() {
             Some(path) => run_lexer(&path),
             None => { eprintln!("mosh: 'lex' requires a source file"); ExitCode::from(2) }
