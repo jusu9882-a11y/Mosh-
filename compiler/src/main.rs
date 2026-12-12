@@ -195,6 +195,49 @@ fn run_test_file(path: &str) -> ExitCode {
     result
 }
 
+fn repl_needs_continuation(source: &str) -> bool {
+    let mut round = 0_i32;
+    let mut square = 0_i32;
+    let mut curly = 0_i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in source.chars() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' => round += 1,
+            ')' => round -= 1,
+            '[' => square += 1,
+            ']' => square -= 1,
+            '{' => curly += 1,
+            '}' => curly -= 1,
+            _ => {}
+        }
+    }
+    if quote.is_some() || round > 0 || square > 0 || curly > 0 {
+        return true;
+    }
+    let trimmed = source.trim_end();
+    trimmed.ends_with(':')
+        || trimmed.ends_with(',')
+        || trimmed.ends_with('+')
+        || trimmed.ends_with('-')
+        || trimmed.ends_with('*')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('=')
+        || trimmed.ends_with("and")
+        || trimmed.ends_with("or")
+}
+
 fn run_repl() -> ExitCode {
     println!("Mosh {VERSION} interactive interpreter");
     println!("Type :help for commands; :quit or :q to exit.");
@@ -228,21 +271,24 @@ fn run_repl() -> ExitCode {
         if first.trim().is_empty() { continue; }
 
         let mut source = first.to_owned();
-        if first.trim_end().ends_with(':') {
-            loop {
-                print!("... ");
-                if io::stdout().flush().is_err() { return ExitCode::from(1); }
-                line.clear();
-                match stdin.lock().read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(error) => { eprintln!("mosh: input error: {error}"); return ExitCode::from(1); }
-                }
-                let continuation = line.trim_end_matches(['\r', '\n']);
-                if continuation.trim().is_empty() { break; }
-                source.push('\n');
-                source.push_str(continuation);
+        let mut block_mode = first.trim_end().ends_with(':');
+        while repl_needs_continuation(&source) {
+            print!("... ");
+            if io::stdout().flush().is_err() { return ExitCode::from(1); }
+            line.clear();
+            match stdin.lock().read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) => { eprintln!("mosh: input error: {error}"); return ExitCode::from(1); }
             }
+            let continuation = line.trim_end_matches(['\r', '\n']);
+            if continuation.trim().is_empty() {
+                if block_mode { break; }
+                continue;
+            }
+            source.push('\n');
+            source.push_str(continuation);
+            block_mode = block_mode || continuation.trim_end().ends_with(':');
         }
 
         let Some(program) = parse_source("<repl>", &source) else { continue; };
