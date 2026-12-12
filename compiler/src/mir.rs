@@ -1214,6 +1214,18 @@ impl Builder {
                 );
                 current
             }
+            Stmt::Import { span, .. } => {
+                self.error("imports inside functions are not supported by MIR lowering", *span);
+                current
+            }
+            Stmt::Raise { span, .. } => {
+                self.error("raise lowering is not implemented in MIR yet", *span);
+                current
+            }
+            Stmt::Try { span, .. } => {
+                self.error("exception handling lowering is not implemented in MIR yet", *span);
+                current
+            }
         }
     }
     fn expression(&mut self, expression: &Expr, block: BlockId) -> Option<ValueId> {
@@ -1308,6 +1320,18 @@ impl Builder {
                     *span,
                     true,
                 )
+            }
+            Expr::List { span, .. } => {
+                self.error("list literals are not supported by the initial MIR types", *span);
+                None
+            }
+            Expr::Dict { span, .. } => {
+                self.error("dictionary literals are not supported by the initial MIR types", *span);
+                None
+            }
+            Expr::Tuple { span, .. } => {
+                self.error("tuple literals are not supported by the initial MIR types", *span);
+                None
             }
             Expr::Member { span, .. } | Expr::Index { span, .. } => {
                 self.error(
