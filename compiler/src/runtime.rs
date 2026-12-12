@@ -610,6 +610,21 @@ mod tests {
     }
 
     #[test]
+    fn reclaiming_invalid_utf8_raw_parts_returns_error_and_consumes_allocation() {
+        let original = MoshString::from_bytes(b"x").unwrap();
+        let mut parts = original.into_raw_parts();
+
+        // SAFETY: this is the unique transferred allocation and byte zero is
+        // within its one-byte capacity.
+        unsafe { parts.data.write(0xFF) };
+
+        // SAFETY: the descriptor still owns the original live allocation;
+        // from_raw_parts must reject invalid UTF-8 and release that allocation.
+        let result = unsafe { MoshString::from_raw_parts(parts) };
+        assert_eq!(result.err(), Some(AllocationError::InvalidUtf8));
+    }
+
+    #[test]
     fn mosh_string_raw_parts_round_trip_preserves_empty_zero_capacity_storage() {
         let original = MoshString::with_capacity(0).unwrap();
         let parts = original.into_raw_parts();
