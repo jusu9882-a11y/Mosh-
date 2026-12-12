@@ -508,9 +508,12 @@ fn main() -> ExitCode {
         Some("--help") | Some("-h") => { print_help(); ExitCode::SUCCESS }
         Some("--version") | Some("-V") => { println!("mosh {VERSION}"); ExitCode::SUCCESS }
         Some("build") => {
-            let Some(path) = args.next() else {
-                eprintln!("mosh: 'build' requires a .mosh source file");
-                ExitCode::from(2)
+            let path = match args.next() {
+                Some(path) => path,
+                None => {
+                    eprintln!("mosh: 'build' requires a .mosh source file");
+                    return ExitCode::from(2);
+                }
             };
             let mut output = None;
             while let Some(argument) = args.next() {
