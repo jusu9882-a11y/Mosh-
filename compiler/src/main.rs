@@ -291,6 +291,9 @@ fn run_repl() -> ExitCode {
             block_mode = block_mode || continuation.trim_end().ends_with(':');
         }
 
+        // The file parser treats physical newlines as statement boundaries. In the
+        // REPL, fold newlines inside grouped expressions into spaces before parsing.
+        let source = repl_fold_grouped_newlines(&source);
         let Some(program) = parse_source("<repl>", &source) else { continue; };
         let mut candidate_source = accepted_source.clone();
         candidate_source.push_str(&source);
@@ -316,6 +319,56 @@ fn run_repl() -> ExitCode {
     }
     println!("Goodbye.");
     ExitCode::SUCCESS
+}
+
+fn repl_fold_grouped_newlines(source: &str) -> String {
+    let mut folded = String::with_capacity(source.len());
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut comment = false;
+
+    for character in source.chars() {
+        if comment {
+            folded.push(character);
+            if character == '\n' {
+                comment = false;
+            }
+            continue;
+        }
+        if let Some(delimiter) = quote {
+            folded.push(character);
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => {
+                quote = Some(character);
+                folded.push(character);
+            }
+            '@' => {
+                comment = true;
+                folded.push(character);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                folded.push(character);
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                folded.push(character);
+            }
+            '\n' if depth > 0 => folded.push(' '),
+            _ => folded.push(character),
+        }
+    }
+    folded
 }
 
 fn run_lexer(path: &str) -> ExitCode {
