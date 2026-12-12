@@ -628,6 +628,13 @@ impl Builder {
                 }
                 exit
             }
+            Stmt::Import { span, .. } => {
+                self.error(
+                    "module imports are resolved by the interpreter and are not yet lowered to MIR",
+                    *span,
+                );
+                current
+            }
             Stmt::For { span, .. } => {
                 self.error(
                     "for-loop lowering is deferred until iterable types are implemented",
