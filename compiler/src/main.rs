@@ -163,13 +163,16 @@ fn run_mir(path: &str) -> ExitCode {
         }
         return ExitCode::from(1);
     }
-    if let Err(errors) = typecheck::check(&program) {
-        for error in errors {
-            eprintln!("moshc: {path}: {error}");
+    let ownership = match typecheck::check_with_ownership(&program) {
+        Ok(ownership) => ownership,
+        Err(errors) => {
+            for error in errors {
+                eprintln!("moshc: {path}: {error}");
+            }
+            return ExitCode::from(1);
         }
-        return ExitCode::from(1);
-    }
-    match mir::lower(&program) {
+    };
+    match mir::lower_with_ownership(&program, &ownership) {
         Ok(module) => {
             println!("{module:#?}");
             ExitCode::SUCCESS
@@ -204,13 +207,16 @@ fn run_build(path: &str, output: Option<&str>) -> ExitCode {
         }
         return ExitCode::from(1);
     }
-    if let Err(errors) = typecheck::check(&program) {
-        for error in errors {
-            eprintln!("moshc: {path}: {error}");
+    let ownership = match typecheck::check_with_ownership(&program) {
+        Ok(ownership) => ownership,
+        Err(errors) => {
+            for error in errors {
+                eprintln!("moshc: {path}: {error}");
+            }
+            return ExitCode::from(1);
         }
-        return ExitCode::from(1);
-    }
-    let module = match mir::lower(&program) {
+    };
+    let module = match mir::lower_with_ownership(&program, &ownership) {
         Ok(module) => module,
         Err(errors) => {
             for error in errors {
