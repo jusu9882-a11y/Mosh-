@@ -1416,7 +1416,7 @@ mod tests {
         let tokens = tokenize("let answer: Int = 42\nprint(answer)\n").unwrap();
         let program = parse(&tokens).unwrap();
         let module =
-            lower_with_ownership(&program, &crate::typecheck::OwnershipPlan::default()).unwrap();
+            super::lower_with_ownership(&program, &crate::typecheck::OwnershipPlan::default()).unwrap();
         assert_eq!(module.functions[0].name, "__mosh_init");
     }
 
