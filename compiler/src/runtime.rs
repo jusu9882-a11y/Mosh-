@@ -253,6 +253,100 @@ impl Drop for Allocation {
     }
 }
 
+
+/// An owned, length-aware UTF-8 byte string used by the native runtime.
+///
+/// The representation stores its byte length and capacity separately from
+/// the data pointer, so embedded NUL bytes are valid and no C-string scan is
+/// required. Ownership is unique: moving this value transfers its allocation;
+/// dropping it releases the backing storage through Allocation.
+pub struct MoshString {
+    storage: Allocation,
+    length: usize,
+    capacity: usize,
+}
+
+impl fmt::Debug for MoshString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MoshString")
+            .field("length", &self.length)
+            .field("capacity", &self.capacity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MoshString {
+    /// Creates an empty owned string with the requested byte capacity.
+    pub fn with_capacity(capacity: usize) -> Result<Self, AllocationError> {
+        Ok(Self {
+            storage: Allocation::zeroed(capacity, 1)?,
+            length: 0,
+            capacity,
+        })
+    }
+
+    /// Copies bytes into a new owned string. The input may contain NUL bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AllocationError> {
+        let mut value = Self::with_capacity(bytes.len())?;
+        value.storage.write(0, bytes)?;
+        value.length = bytes.len();
+        Ok(value)
+    }
+
+    pub fn len(&self) -> usize {
+        self.length
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// Returns the stable data address while this string remains alive.
+    /// The pointer is not NUL-terminated and must be used with len().
+    pub fn as_ptr(&self) -> *const u8 {
+        self.storage.as_ptr()
+    }
+
+    /// Copies the initialized bytes into a Rust-owned vector.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, AllocationError> {
+        self.storage.read(0, self.length)
+    }
+
+    /// Ensures room for at least additional more bytes.
+    pub fn reserve(&mut self, additional: usize) -> Result<(), AllocationError> {
+        let required = self.length.checked_add(additional).ok_or(
+            AllocationError::OutOfBounds {
+                offset: self.length,
+                length: additional,
+                allocation_size: self.capacity,
+            },
+        )?;
+        if required <= self.capacity {
+            return Ok(());
+        }
+
+        let doubled = self.capacity.saturating_mul(2);
+        let new_capacity = required.max(doubled).max(8);
+        let mut replacement = Allocation::zeroed(new_capacity, 1)?;
+        replacement.write(0, &self.storage.read(0, self.length)?)?;
+        self.storage = replacement;
+        self.capacity = new_capacity;
+        Ok(())
+    }
+
+    /// Appends arbitrary bytes, preserving embedded NUL bytes.
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> Result<(), AllocationError> {
+        self.reserve(bytes.len())?;
+        self.storage.write(self.length, bytes)?;
+        self.length += bytes.len();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,4 +461,45 @@ mod tests {
             Err(AllocationError::InvalidLayout { .. })
         ));
     }
+
+    #[test]
+    fn mosh_string_tracks_length_and_preserves_embedded_nul_bytes() {
+        let value = MoshString::from_bytes(b"mosh\0runtime").unwrap();
+        assert_eq!(value.len(), 12);
+        assert_eq!(value.to_bytes().unwrap(), b"mosh\0runtime");
+        assert!(!value.as_ptr().is_null());
+    }
+
+    #[test]
+    fn mosh_string_grows_capacity_and_appends_bytes() {
+        let mut value = MoshString::with_capacity(2).unwrap();
+        value.push_bytes(b"ab").unwrap();
+        let old_capacity = value.capacity();
+        value.push_bytes(b"c\0d").unwrap();
+
+        assert!(value.capacity() > old_capacity);
+        assert_eq!(value.len(), 5);
+        assert_eq!(value.to_bytes().unwrap(), b"abc\0d");
+    }
+
+    #[test]
+    fn mosh_string_reserve_does_not_change_contents_or_length() {
+        let mut value = MoshString::from_bytes(b"owned").unwrap();
+        value.reserve(64).unwrap();
+
+        assert!(value.capacity() >= 69);
+        assert_eq!(value.len(), 5);
+        assert_eq!(value.to_bytes().unwrap(), b"owned");
+    }
+
+    #[test]
+    fn mosh_string_move_transfers_the_owned_value() {
+        let original = MoshString::from_bytes(b"move me").unwrap();
+        let pointer = original.as_ptr();
+        let moved = original;
+
+        assert_eq!(moved.as_ptr(), pointer);
+        assert_eq!(moved.to_bytes().unwrap(), b"move me");
+    }
+
 }
