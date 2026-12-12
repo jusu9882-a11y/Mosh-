@@ -31,7 +31,7 @@ pub fn analyze_string_provenance(
     module: &MirModule,
     function: &MirFunction,
 ) -> HashMap<ValueId, StringProvenance> {
-    use crate::mir::{BlockId, Terminator};
+    use crate::mir::Terminator;
 
     let string_returning_functions = module
         .functions
@@ -233,7 +233,6 @@ pub fn analyze_string_provenance(
         }
     }
 
-    let _ = BlockId(0); // Keep block identity explicit in this CFG-oriented pass.
     values
 }
 
@@ -332,6 +331,61 @@ mod tests {
         };
         let origins = analyze_string_provenance(&MirModule::default(), &function);
         assert_eq!(origins[&ValueId(9)], StringProvenance::Unknown);
+    }
+
+    #[test]
+    fn branch_join_becomes_unknown_when_ownership_differs_by_path() {
+        let function = MirFunction {
+            name: "branching".into(),
+            parameters: vec![MirParameter {
+                name: "text".into(),
+                ty: MirType::String,
+            }],
+            return_type: MirType::Unit,
+            blocks: vec![
+                BasicBlock {
+                    id: crate::mir::BlockId(0),
+                    instructions: vec![Instruction {
+                        result: Some(ValueId(0)),
+                        kind: InstructionKind::Load { name: "text".into() },
+                        span: span(),
+                    }],
+                    terminator: Some(Terminator::Branch {
+                        condition: ValueId(7),
+                        then_block: crate::mir::BlockId(1),
+                        else_block: crate::mir::BlockId(2),
+                    }),
+                },
+                BasicBlock {
+                    id: crate::mir::BlockId(1),
+                    instructions: vec![Instruction {
+                        result: Some(ValueId(1)),
+                        kind: InstructionKind::Move {
+                            value: ValueId(0),
+                            source: "text".into(),
+                        },
+                        span: span(),
+                    }],
+                    terminator: Some(Terminator::Jump(crate::mir::BlockId(3))),
+                },
+                BasicBlock {
+                    id: crate::mir::BlockId(2),
+                    instructions: vec![],
+                    terminator: Some(Terminator::Jump(crate::mir::BlockId(3))),
+                },
+                BasicBlock {
+                    id: crate::mir::BlockId(3),
+                    instructions: vec![Instruction {
+                        result: Some(ValueId(2)),
+                        kind: InstructionKind::Load { name: "text".into() },
+                        span: span(),
+                    }],
+                    terminator: Some(Terminator::Return(None)),
+                },
+            ],
+        };
+        let origins = analyze_string_provenance(&MirModule::default(), &function);
+        assert_eq!(origins[&ValueId(2)], StringProvenance::Unknown);
     }
 
     #[test]
