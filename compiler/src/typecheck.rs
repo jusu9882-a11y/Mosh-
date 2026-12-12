@@ -1852,6 +1852,22 @@ function main():
     }
 
     #[test]
+    fn exposes_ownership_plan_without_changing_legacy_check_api() {
+        let tokens = crate::lexer::tokenize("let text = \"owned\"\nlet moved = text\n").unwrap();
+        let program = crate::parser::parse(&tokens).unwrap();
+        let plan = super::check_with_ownership(&program).unwrap();
+        let crate::parser::Stmt::Let { value: Some(value), .. } = &program.statements[1] else {
+            panic!("expected moved initializer");
+        };
+        let span = match value {
+            crate::parser::Expr::Identifier { span, .. } => *span,
+            _ => panic!("expected identifier initializer"),
+        };
+        assert!(plan.consumes(span));
+        assert!(super::check(&program).is_ok());
+    }
+
+    #[test]
     fn function_parameters_can_be_rebound_locally_or_through_mutable_borrows() {
         assert!(checked("function increment(value: Int):\n    value = value + 1\nmut count = 4\nincrement(&mut count)\n").is_ok());
     }
