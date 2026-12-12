@@ -869,10 +869,6 @@ fn type_from_name(name: &str) -> Option<MirType> {
     }
 }
 
-pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
-    lower_with_ownership(program, &crate::typecheck::OwnershipPlan::default())
-}
-
 pub fn lower_with_ownership(
     program: &Program,
     ownership: &crate::typecheck::OwnershipPlan,
@@ -1404,7 +1400,7 @@ mod tests {
     fn lowering_can_still_construct_a_module_initializer_for_internal_use() {
         let tokens = tokenize("let answer: Int = 42\nprint(answer)\n").unwrap();
         let program = parse(&tokens).unwrap();
-        let module = lower(&program).unwrap();
+        let module = lower_with_ownership(&program, &crate::typecheck::OwnershipPlan::default()).unwrap();
         assert_eq!(module.functions[0].name, "__mosh_init");
     }
 
