@@ -1330,7 +1330,7 @@ mod tests {
     #[test]
     fn rejects_embedded_nul_in_native_string_literals() {
         let error = compile(
-            "function main() -> Unit:\\n    print(\\"before\\0after\\")\\n    return\\n",
+            "function main() -> Unit:\n    print(\"before\\0after\")\n    return\n",
         )
         .unwrap_err();
         assert!(error.iter().any(|item| item.message.contains("NUL bytes")));
