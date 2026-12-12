@@ -6,30 +6,30 @@ use crate::parser::{Expr, Program, Stmt};
 /// Convert the lexer's quoted string token into the language-level UTF-8 value.
 fn decode_string_literal(token: &str) -> String {
     let Some(quote) = token.chars().next() else { return String::new(); };
-    if quote != '"' && quote != '\\'' { return token.to_owned(); }
+    if quote != '"' && quote != '\'' { return token.to_owned(); }
     let Some(inner) = token.strip_prefix(quote).and_then(|value| value.strip_suffix(quote)) else {
         return token.to_owned();
     };
     let mut decoded = String::with_capacity(inner.len());
     let mut characters = inner.chars();
     while let Some(character) = characters.next() {
-        if character != '\\\\' {
+        if character != '\\' {
             decoded.push(character);
             continue;
         }
         match characters.next() {
-            Some('n') => decoded.push('\\n'),
-            Some('r') => decoded.push('\\r'),
-            Some('t') => decoded.push('\\t'),
-            Some('0') => decoded.push('\\0'),
-            Some('\\\\') => decoded.push('\\\\'),
+            Some('n') => decoded.push('\n'),
+            Some('r') => decoded.push('\r'),
+            Some('t') => decoded.push('\t'),
+            Some('0') => decoded.push('\0'),
+            Some('\\') => decoded.push('\\'),
             Some('"') => decoded.push('"'),
-            Some('\\'') => decoded.push('\\''),
+            Some('\'') => decoded.push('\''),
             Some(other) => {
-                decoded.push('\\\\');
+                decoded.push('\\');
                 decoded.push(other);
             }
-            None => decoded.push('\\\\'),
+            None => decoded.push('\\'),
         }
     }
     decoded
