@@ -128,12 +128,18 @@ pub fn analyze_string_provenance(
                         if let Some(result) = instruction.result {
                             values.insert(
                                 result,
-                                bindings.get(name).copied().unwrap_or(StringProvenance::Unknown),
+                                bindings
+                                .get(name)
+                                .copied()
+                                .unwrap_or(StringProvenance::Unknown),
                             );
                         }
                     }
                     InstructionKind::Move { value, source } => {
-                        let origin = values.get(value).copied().unwrap_or(StringProvenance::Unknown);
+                        let origin = values
+                            .get(value)
+                            .copied()
+                            .unwrap_or(StringProvenance::Unknown);
                         if let Some(result) = instruction.result {
                             values.insert(
                                 result,
@@ -148,7 +154,10 @@ pub fn analyze_string_provenance(
                     }
                     InstructionKind::Declare { name, value, .. } => {
                         if let Some(value) = value {
-                            let origin = values.get(value).copied().unwrap_or(StringProvenance::Unknown);
+                            let origin = values
+                            .get(value)
+                            .copied()
+                            .unwrap_or(StringProvenance::Unknown);
                             bindings.insert(name.clone(), origin);
                         }
                     }
@@ -202,7 +211,11 @@ pub fn analyze_string_provenance(
                     if let Some(result) = instruction.result {
                         values.insert(
                             result,
-                            if origin == StringProvenance::Moved { StringProvenance::Unknown } else { origin },
+                            if origin == StringProvenance::Moved {
+                                StringProvenance::Unknown
+                            } else {
+                                origin
+                            },
                         );
                     }
                     bindings.insert(source.clone(), StringProvenance::Moved);
@@ -347,7 +360,9 @@ mod tests {
                     id: crate::mir::BlockId(0),
                     instructions: vec![Instruction {
                         result: Some(ValueId(0)),
-                        kind: InstructionKind::Load { name: "text".into() },
+                        kind: InstructionKind::Load {
+                            name: "text".into(),
+                        },
                         span: span(),
                     }],
                     terminator: Some(Terminator::Branch {
