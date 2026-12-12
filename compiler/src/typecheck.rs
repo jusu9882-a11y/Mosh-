@@ -1161,7 +1161,7 @@ mod tests {
 
     #[test]
     fn moving_a_string_binding_rejects_later_use() {
-        let source = "function main():\n    let first: String = \"one\"\n    let second: String = first\n    print(first)\n    return\n";
+        let source = "function main():\n    let first: String = \"one\"\n    let second: String = first\n    print(second)\n    return\n";
         let errors = checked(source).unwrap_err();
         assert!(errors
             .iter()
