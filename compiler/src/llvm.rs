@@ -631,38 +631,7 @@ impl<'a> FunctionEmitter<'a> {
                         }
                         Err(errors) => self.errors.extend(errors),
                     }
-                }
-            }
- => {
-                let Some(binding) = resolve_binding(
-                    source,
-                    block_index,
-                    instruction_index,
-                    &self.bindings,
-                    &self.flow,
-                ) else {
-                    self.errors.push(error(format!(
-                        "unknown moved local '{source}' during LLVM generation"
-                    )));
-                    return;
-                };
-                match self.value(*value) {
-                    Ok(operand) => {
-                        if let Some(id) = instruction.result {
-                            if self.value_types.get(&id) == Some(&MirType::String) {
-                                let _ = writeln!(
-                                    self.output,
-                                    "  store %MoshString zeroinitializer, ptr %{}",
-                                    binding.slot
-                                );
-                            }
-                            self.values.insert(id, operand);
-                        }
-                    }
-                    Err(errors) => self.errors.extend(errors),
-                }
-            }
-            InstructionKind::Load { name } => {
+                }            InstructionKind::Load { name } => {
                 let Some(binding) = resolve_binding(
                     name,
                     block_index,
