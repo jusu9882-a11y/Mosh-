@@ -34,22 +34,11 @@ Name: "{group}\Uninstall Mosh"; Filename: "{uninstallexe}"
 [Code]
 function PathContainsEntry(const PathValue, Entry: string): Boolean;
 var
-  Parts: TStringList;
-  I: Integer;
+  NormalizedPath, NormalizedEntry: string;
 begin
-  Result := False;
-  Parts := TStringList.Create;
-  try
-    ExtractStrings([';'], [], PChar(PathValue), Parts);
-    for I := 0 to Parts.Count - 1 do
-      if CompareText(Trim(Parts[I]), Entry) = 0 then
-      begin
-        Result := True;
-        Exit;
-      end;
-  finally
-    Parts.Free;
-  end;
+  NormalizedPath := ';' + Lowercase(PathValue) + ';';
+  NormalizedEntry := ';' + Lowercase(Entry) + ';';
+  Result := Pos(NormalizedEntry, NormalizedPath) > 0;
 end;
 
 procedure AddMoshToUserPath;
@@ -70,28 +59,32 @@ end;
 
 procedure RemoveMoshFromUserPath;
 var
-  PathValue, InstallPath, NewPath: string;
-  Parts: TStringList;
-  I: Integer;
+  PathValue, InstallPath, NewPath, Part: string;
+  I, StartIndex: Integer;
 begin
   InstallPath := ExpandConstant('{app}');
   if not RegQueryStringValue(HKCU, 'Environment', 'Path', PathValue) then
     Exit;
-  Parts := TStringList.Create;
-  try
-    ExtractStrings([';'], [], PChar(PathValue), Parts);
-    NewPath := '';
-    for I := 0 to Parts.Count - 1 do
-      if (Trim(Parts[I]) <> '') and (CompareText(Trim(Parts[I]), InstallPath) <> 0) then
-      begin
-        if NewPath <> '' then
-          NewPath := NewPath + ';';
-        NewPath := NewPath + Trim(Parts[I]);
-      end;
-    RegWriteStringValue(HKCU, 'Environment', 'Path', NewPath);
-  finally
-    Parts.Free;
+  NewPath := '';
+  StartIndex := 1;
+  for I := 1 to Length(PathValue) + 1 do
+  begin
+    if I > Length(PathValue) then
+      Part := Trim(Copy(PathValue, StartIndex, I - StartIndex))
+    else if PathValue[I] = ';' then
+      Part := Trim(Copy(PathValue, StartIndex, I - StartIndex))
+    else
+      Continue;
+
+    if (Part <> '') and (CompareText(Part, InstallPath) <> 0) then
+    begin
+      if NewPath <> '' then
+        NewPath := NewPath + ';';
+      NewPath := NewPath + Part;
+    end;
+    StartIndex := I + 1;
   end;
+  RegWriteStringValue(HKCU, 'Environment', 'Path', NewPath);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
