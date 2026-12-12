@@ -779,12 +779,27 @@ fn expr_span(expr: &Expr) -> Span {
 #[cfg(test)]
 mod tests {
     use super::check_program;
-    use crate::{lexer::tokenize, parser::parse};
+    use crate::{lexer::tokenize, parser::{parse, Stmt}};
 
     fn check(source: &str) -> Result<(), Vec<super::SourceOwnershipError>> {
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
         check_program(&program)
+    }
+
+    #[test]
+    fn ownership_plan_marks_only_owned_place_transfers() {
+        let tokens = tokenize("let text = \"owned\"\nlet moved = text\nprint(moved)\n").unwrap();
+        let program = parse(&tokens).unwrap();
+        let plan = super::check_program_with_plan(&program).unwrap();
+        let Stmt::Let { value: Some(value), .. } = &program.statements[1] else {
+            panic!("expected second binding initializer");
+        };
+        assert!(plan.consumes(super::expr_span(value)));
+        let Stmt::Expression { expression, .. } = &program.statements[2] else {
+            panic!("expected print expression");
+        };
+        assert!(!plan.consumes(super::expr_span(expression)));
     }
 
     #[test]
