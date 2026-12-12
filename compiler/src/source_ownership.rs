@@ -376,9 +376,17 @@ impl Analyzer {
     }
 
     fn reference_origin_of_expr(&self, expr: &Expr) -> Option<ReferenceOrigin> {
+        // Only reference aliases carry a reference origin. Ordinary owned locals
+        // are moved into value parameters; treating their storage owner as a
+        // reference caused the analyzer to borrow the value after moving it.
+        let reference_alias = |place: Place| {
+            let (_, raw_id) = place.root.rsplit_once('#')?;
+            let binding_id = raw_id.parse::<u64>().ok()?;
+            self.reference_origins.get(&binding_id).cloned()
+        };
         match expr {
-            Expr::Identifier { .. } => self.place(expr).and_then(|place| self.reference_origin(&place)),
-            Expr::Unary { operand, .. } => self.place(operand).and_then(|place| self.reference_origin(&place)),
+            Expr::Identifier { .. } => self.place(expr).and_then(reference_alias),
+            Expr::Unary { operand, .. } => self.place(operand).and_then(reference_alias),
             Expr::Call { callee, arguments, .. } => {
                 let Expr::Identifier { name, .. } = callee.as_ref() else { return None; };
                 let index = *self.function_reference_returns.get(name)?;
