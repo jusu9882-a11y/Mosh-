@@ -255,7 +255,19 @@ impl Drop for Allocation {
     }
 }
 
-/// C-compatible ownership descriptor for transferring a MoshString across an ABI boundary.\n///\n/// The data pointer is not NUL-terminated. Consumers must use length and must\n/// return ownership exactly once with MoshString::from_raw_parts.\n#[repr(C)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct MoshStringRawParts {\n    pub data: *mut u8,\n    pub length: usize,\n    pub capacity: usize,\n}\n\n/// An owned, length-aware UTF-8 byte string used by the native runtime.
+/// C-compatible ownership descriptor for transferring a MoshString across an ABI boundary.
+///
+/// The data pointer is not NUL-terminated. Consumers must use length and must
+/// return ownership exactly once with MoshString::from_raw_parts.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoshStringRawParts {
+    pub data: *mut u8,
+    pub length: usize,
+    pub capacity: usize,
+}
+
+/// An owned, length-aware UTF-8 byte string used by the native runtime.
 ///
 /// The representation stores its byte length and capacity separately from
 /// the data pointer, so embedded NUL bytes are valid and no C-string scan is
@@ -376,9 +388,10 @@ impl MoshString {
             length: value.length,
             capacity: value.capacity,
         };
-        // MoshString allocations are currently always backed by GlobalAllocator.
-        // Dropping this Arc does not release the allocation itself.
-        unsafe { std::ptr::drop_in_place(&storage.allocator) };
+        // MoshString currently allocates through GlobalAllocator. Drop the
+        // allocator handle without releasing the transferred data allocation.
+        let allocator = unsafe { std::ptr::read(&storage.allocator) };
+        drop(allocator);
         parts
     }
 
