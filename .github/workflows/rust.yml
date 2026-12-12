@@ -37,6 +37,8 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I include tests/c_abi_smoke.c -L target/debug -lmoshc -Wl,-rpath,"$PWD/target/debug" -o target/c_abi_smoke
           target/c_abi_smoke
+      - name: Run first interpreter program
+        run: cargo run --bin mosh -- run ../examples/first_program.mosh
       - name: Run collections example
         run: cargo run --bin mosh -- run ../examples/collections.mosh
       - name: Run Mosh assertion test file
@@ -73,9 +75,70 @@ jobs:
         run: cargo run --bin mosh -- run ../examples/collection_helpers.mosh
       - name: Run device capability example
         run: cargo run --bin mosh -- run ../examples/device_capabilities.mosh
+      - name: Build and run native LLVM executable
+        run: |
+          cargo run --quiet --bin mosh -- build ../examples/native_smoke.mosh -o target/native_smoke
+          output=$(target/native_smoke)
+          printf '%s\\n' "$output"
+          test "$output" = "Hello from native Mosh"
       - name: Smoke-test multiline REPL
         shell: bash
         run: |
           output=$(printf 'mut n = 0\nwhile n < 2:\n    n = n + 1\n\nn\n:quit\n' | cargo run --quiet --bin mosh)
           printf '%s\n' "$output"
           grep -q '2' <<< "$output"
+
+  cli-binaries:
+    name: Build downloadable interpreter (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: mosh-linux-x64
+            binary: compiler/target/release/mosh
+          - os: windows-latest
+            artifact: mosh-windows-x64
+            binary: compiler/target/release/mosh.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Mosh interpreter
+        working-directory: compiler
+        run: cargo build --release --bin mosh
+      - name: Upload interpreter binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-installer:
+    name: Build Windows x64 installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build optimized Mosh interpreter
+        working-directory: compiler
+        run: cargo build --release --bin mosh
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc "packaging\windows\mosh.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          if (!(Test-Path "packaging\windows\dist\Mosh-Setup-x64.exe")) { throw "Installer output was not created" }
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: mosh-windows-installer-x64
+          path: packaging/windows/dist/Mosh-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 30

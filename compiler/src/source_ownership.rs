@@ -2,8 +2,8 @@
 //!
 //! Non-Copy values (String and collection values) move when transferred into
 //! bindings, user-function parameters, or return values. Built-ins borrow their
-//! arguments for the duration of the call. Reference parameters preserve the
-//! caller's owner origin; returned references are allowed only when every normal
+//! arguments for the duration of the call. Value parameters move owned values;
+//! reference parameters preserve the caller's owner origin; returned references are allowed only when every normal
 //! return path resolves to the same live input-reference origin. References
 //! cannot be stored in local bindings or aggregates.
 use std::collections::{HashMap, HashSet};
@@ -16,6 +16,19 @@ use crate::parser::{Expr, Program, Stmt};
 pub struct SourceOwnershipError {
     pub message: String,
     pub span: Span,
+}
+
+/// Ownership decisions keyed by stable source byte ranges. The MIR and LLVM
+/// stages consume this plan instead of independently guessing move semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnershipPlan {
+    moved_expressions: HashSet<(usize, usize)>,
+}
+
+impl OwnershipPlan {
+    pub fn consumes(&self, span: Span) -> bool {
+        self.moved_expressions.contains(&(span.start, span.end))
+    }
 }
 
 /// A reference's provenance is the original owner, not the local parameter
@@ -130,17 +143,24 @@ struct Analyzer {
     binding_ids: Vec<HashMap<String, u64>>,
     next_binding_id: u64,
     errors: Vec<SourceOwnershipError>,
+    ownership_plan: OwnershipPlan,
     function_returns: HashMap<String, ValueKind>,
     reference_origins: HashMap<u64, ReferenceOrigin>,
     current_functions: Vec<String>,
     reference_returns: Vec<bool>,
     function_reference_returns: HashMap<String, usize>,
     function_parameter_mutability: HashMap<String, Vec<bool>>,
+    function_parameter_is_reference: HashMap<String, Vec<bool>>,
     ambiguous_reference_returns: HashSet<String>,
     incomplete_reference_returns: HashSet<String>,
 }
 
 pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>> {
+    check_program_with_plan(program).map(|_| ())
+}
+
+/// Analyze ownership and return the move decisions required by native lowering.
+pub fn check_program_with_plan(program: &Program) -> Result<OwnershipPlan, Vec<SourceOwnershipError>> {
     let mut analyzer = Analyzer::default();
     analyzer.scopes.push(HashMap::new());
     analyzer.mutable_scopes.push(HashSet::new());
@@ -172,6 +192,10 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
                 name.clone(),
                 params.iter().map(|parameter| crate::parser::reference_type_parts(&parameter.ty.name).is_some_and(|(_, mutable, _)| mutable)).collect(),
             );
+            analyzer.function_parameter_is_reference.insert(
+                name.clone(),
+                params.iter().map(|parameter| crate::parser::reference_type_parts(&parameter.ty.name).is_some()).collect(),
+            );
         }
     }
     let mut changed = true;
@@ -199,7 +223,7 @@ pub fn check_program(program: &Program) -> Result<(), Vec<SourceOwnershipError>>
     for statement in &program.statements {
         analyzer.statement(statement);
     }
-    if analyzer.errors.is_empty() { Ok(()) } else { Err(analyzer.errors) }
+    if analyzer.errors.is_empty() { Ok(analyzer.ownership_plan) } else { Err(analyzer.errors) }
 }
 
 fn collect_return_expressions<'a>(body: &'a [Stmt], output: &mut Vec<&'a Expr>) {
@@ -438,6 +462,9 @@ impl Analyzer {
             if self.kind_of(expr).owns_data() {
                 if let Err(error) = self.state.move_out(place.clone()) {
                     self.error(error.to_string().replace(&place.root, place.root.split('#').next().unwrap_or(&place.root)), expr_span(expr));
+                } else {
+                    let span = expr_span(expr);
+                    self.ownership_plan.moved_expressions.insert((span.start, span.end));
                 }
             }
         } else {
@@ -528,28 +555,32 @@ impl Analyzer {
                                 }
                             } else { self.error("borrow requires a named place", expr_span(argument)); }
                         } else { self.transfer(argument); }
-                    } else if let Some(origin) = self.reference_origin_of_expr(argument) {
-                        self.transfer(argument);
-                        let place = Self::place_for_origin(&origin);
-                        let expects_mutable = match callee.as_ref() {
-                            Expr::Identifier { name, .. } => self.function_parameter_mutability.get(name)
-                                .and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false),
-                            _ => false,
-                        };
-                        let kind = if expects_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
-                        if expects_mutable && !self.is_mutable_place(&place) {
-                            self.error(
-                                format!("cannot exclusively borrow immutable reference origin '{}'", place.root.split('#').next().unwrap_or(&place.root)),
-                                expr_span(argument),
-                            );
-                        } else {
-                            match self.state.borrow(place, kind) {
-                                Ok(id) => {
-                                    active_borrows.push(id);
-                                    active_origins.push((origin, expr_span(argument)));
+                    } else if matches!(callee.as_ref(), Expr::Identifier { name, .. } if self.function_parameter_is_reference.get(name).and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false)) {
+                        if let Some(origin) = self.reference_origin_of_expr(argument) {
+                            self.transfer(argument);
+                            let place = Self::place_for_origin(&origin);
+                            let expects_mutable = match callee.as_ref() {
+                                Expr::Identifier { name, .. } => self.function_parameter_mutability.get(name)
+                                    .and_then(|modes| modes.get(argument_index)).copied().unwrap_or(false),
+                                _ => false,
+                            };
+                            let kind = if expects_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
+                            if expects_mutable && !self.is_mutable_place(&place) {
+                                self.error(
+                                    format!("cannot exclusively borrow immutable reference origin '{}'", place.root.split('#').next().unwrap_or(&place.root)),
+                                    expr_span(argument),
+                                );
+                            } else {
+                                match self.state.borrow(place, kind) {
+                                    Ok(id) => {
+                                        active_borrows.push(id);
+                                        active_origins.push((origin, expr_span(argument)));
+                                    }
+                                    Err(error) => self.error(error.to_string(), expr_span(argument)),
                                 }
-                                Err(error) => self.error(error.to_string(), expr_span(argument)),
                             }
+                        } else {
+                            self.error("reference argument has no tracked input origin", expr_span(argument));
                         }
                     } else { self.transfer(argument); }
                 }
@@ -757,12 +788,27 @@ fn expr_span(expr: &Expr) -> Span {
 #[cfg(test)]
 mod tests {
     use super::check_program;
-    use crate::{lexer::tokenize, parser::parse};
+    use crate::{lexer::tokenize, parser::{parse, Stmt}};
 
     fn check(source: &str) -> Result<(), Vec<super::SourceOwnershipError>> {
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
         check_program(&program)
+    }
+
+    #[test]
+    fn ownership_plan_marks_only_owned_place_transfers() {
+        let tokens = tokenize("let text = \"owned\"\nlet moved = text\nprint(moved)\n").unwrap();
+        let program = parse(&tokens).unwrap();
+        let plan = super::check_program_with_plan(&program).unwrap();
+        let Stmt::Let { value: Some(value), .. } = &program.statements[1] else {
+            panic!("expected second binding initializer");
+        };
+        assert!(plan.consumes(super::expr_span(value)));
+        let Stmt::Expression { expression, .. } = &program.statements[2] else {
+            panic!("expected print expression");
+        };
+        assert!(!plan.consumes(super::expr_span(expression)));
     }
 
     #[test]
