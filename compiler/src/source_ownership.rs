@@ -2,8 +2,8 @@
 //!
 //! Non-Copy values (String and collection values) move when transferred into
 //! bindings, user-function parameters, or return values. Built-ins borrow their
-//! arguments for the duration of the call. Reference parameters preserve the
-//! caller's owner origin; returned references are allowed only when every normal
+//! arguments for the duration of the call. Value parameters move owned values;
+//! reference parameters preserve the caller's owner origin; returned references are allowed only when every normal
 //! return path resolves to the same live input-reference origin. References
 //! cannot be stored in local bindings or aggregates.
 use std::collections::{HashMap, HashSet};
