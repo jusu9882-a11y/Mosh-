@@ -1418,7 +1418,7 @@ mod tests {
         let _ = std::fs::remove_file(&ir_path);
         let _ = std::fs::remove_file(&executable);
         assert!(executed.status.success());
-        assert_eq!(String::from_utf8_lossy(&executed.stdout), "owned\\n");
+        assert_eq!(String::from_utf8_lossy(&executed.stdout), "owned\n");
     }
 
     #[test]
