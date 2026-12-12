@@ -26,6 +26,10 @@ pub enum InstructionKind {
     Load {
         name: String,
     },
+    Move {
+        value: ValueId,
+        source: String,
+    },
     Declare {
         name: String,
         mutable: bool,
@@ -137,10 +141,10 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                         function.name, block.id.0, index
                     ),
                     span: block
-                    .instructions
-                    .first()
-                    .map(|i| i.span)
-                    .unwrap_or_else(validation_span),
+                        .instructions
+                        .first()
+                        .map(|i| i.span)
+                        .unwrap_or_else(validation_span),
                 });
             }
             if block.terminator.is_none() {
@@ -197,6 +201,7 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                     InstructionKind::Call { arguments, .. } => {
                         uses.extend(arguments.iter().copied().map(|v| (v, instruction.span)));
                     }
+                    InstructionKind::Move { value, .. } => uses.push((*value, instruction.span)),
                     InstructionKind::Integer(_)
                     | InstructionKind::Float(_)
                     | InstructionKind::String(_)
@@ -215,10 +220,10 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                                     function.name, block.id.0, target.0
                                 ),
                                 span: block
-                                .instructions
-                                .last()
-                                .map(|i| i.span)
-                                .unwrap_or_else(validation_span),
+                                    .instructions
+                                    .last()
+                                    .map(|i| i.span)
+                                    .unwrap_or_else(validation_span),
                             });
                         }
                     }
@@ -243,10 +248,10 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                                         function.name, block.id.0, target.0
                                     ),
                                     span: block
-                                .instructions
-                                .last()
-                                .map(|i| i.span)
-                                .unwrap_or_else(validation_span),
+                                        .instructions
+                                        .last()
+                                        .map(|i| i.span)
+                                        .unwrap_or_else(validation_span),
                                 });
                             }
                         }
@@ -286,6 +291,7 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
         }
 
         validate_value_dominance(function, &mut errors);
+        validate_instruction_types(module, function, &mut errors);
 
         for (value, span) in uses {
             if !definitions.contains(&value) {
@@ -307,10 +313,7 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
     }
 }
 
-
-/// Validate that every SSA value is defined before use and dominates every use.
-/// This prevents malformed MIR from reaching code generation with an invalid
-/// cross-block value reference.
+/// Check SSA-style value availability across instructions and control-flow edges.
 fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>) {
     use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -322,16 +325,23 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
     let mut definitions = HashMap::<ValueId, (usize, usize)>::new();
     let mut bindings = HashMap::<String, Vec<(usize, Option<usize>, bool)>>::new();
     for parameter in &function.parameters {
-        bindings.entry(parameter.name.clone()).or_default().push((0, None, false));
+        bindings
+            .entry(parameter.name.clone())
+            .or_default()
+            .push((0, None, false));
     }
     for (block_index, block) in function.blocks.iter().enumerate() {
         for (instruction_index, instruction) in block.instructions.iter().enumerate() {
             if let Some(value) = instruction.result {
-                definitions.entry(value).or_insert((block_index, instruction_index));
+                definitions
+                    .entry(value)
+                    .or_insert((block_index, instruction_index));
             }
             if let InstructionKind::Declare { name, mutable, .. } = &instruction.kind {
                 bindings.entry(name.clone()).or_default().push((
-                    block_index, Some(instruction_index), *mutable,
+                    block_index,
+                    Some(instruction_index),
+                    *mutable,
                 ));
             }
         }
@@ -347,7 +357,11 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
         };
         match block.terminator.as_ref() {
             Some(Terminator::Jump(target)) => add_edge(*target),
-            Some(Terminator::Branch { then_block, else_block, .. }) => {
+            Some(Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            }) => {
                 add_edge(*then_block);
                 add_edge(*else_block);
             }
@@ -361,8 +375,11 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
     while let Some(source) = queue.pop_front() {
         let targets: Vec<usize> = match function.blocks[source].terminator.as_ref() {
             Some(Terminator::Jump(target)) => vec![target.0 as usize],
-            Some(Terminator::Branch { then_block, else_block, .. }) =>
-                vec![then_block.0 as usize, else_block.0 as usize],
+            Some(Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            }) => vec![then_block.0 as usize, else_block.0 as usize],
             Some(Terminator::Return(_)) | None => Vec::new(),
         };
         for target in targets {
@@ -373,26 +390,40 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
         }
     }
 
-    let reachable_set: HashSet<usize> = reachable.iter().enumerate()
+    let reachable_set: HashSet<usize> = reachable
+        .iter()
+        .enumerate()
         .filter_map(|(index, is_reachable)| is_reachable.then_some(index))
         .collect();
     let mut dominators = vec![HashSet::<usize>::new(); block_count];
     for index in 0..block_count {
-        dominators[index] = if reachable[index] {
-            if index == 0 { HashSet::from([0]) } else { reachable_set.clone() }
+        if reachable[index] {
+            dominators[index] = if index == 0 {
+                HashSet::from([0])
+            } else {
+                reachable_set.clone()
+            };
         } else {
-            HashSet::from([index])
-        };
+            dominators[index].insert(index);
+        }
     }
+
     loop {
         let mut changed = false;
         for block in 1..block_count {
-            if !reachable[block] { continue; }
-            let incoming: Vec<usize> = predecessors[block].iter().copied()
-                .filter(|predecessor| reachable[*predecessor]).collect();
+            if !reachable[block] {
+                continue;
+            }
+            let incoming: Vec<usize> = predecessors[block]
+                .iter()
+                .copied()
+                .filter(|predecessor| reachable[*predecessor])
+                .collect();
             let mut next = if let Some(first) = incoming.first() {
                 dominators[*first].clone()
-            } else { HashSet::new() };
+            } else {
+                HashSet::new()
+            };
             for predecessor in incoming.iter().skip(1) {
                 next.retain(|candidate| dominators[*predecessor].contains(candidate));
             }
@@ -402,7 +433,9 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
                 changed = true;
             }
         }
-        if !changed { break; }
+        if !changed {
+            break;
+        }
     }
 
     for (block_index, block) in function.blocks.iter().enumerate() {
@@ -412,32 +445,44 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
                 InstructionKind::Store { name, .. } => Some((name, true)),
                 _ => None,
             };
-            if let Some((name, requires_mutable)) = binding_use {
-                let available = bindings.get(name).and_then(|candidates| {
-                    candidates.iter()
-                        .filter(|(definition_block, definition_position, _)| {
-                            if *definition_block == block_index {
-                                definition_position.map_or(true, |position| position < instruction_index)
-                            } else {
-                                reachable[block_index] && reachable[*definition_block]
-                                    && dominators[block_index].contains(definition_block)
-                            }
-                        })
-                        .max_by_key(|(definition_block, definition_position, _)| {
-                            (dominators[*definition_block].len(), definition_position.unwrap_or(0))
-                        })
-                });
-                match available {
-                    None => errors.push(LowerError {
-                        message: format!("MIR function '{}' reads or writes variable '{}' before declaration or outside its scope", function.name, name),
-                        span: instruction.span,
-                    }),
-                    Some((_, _, false)) if requires_mutable => errors.push(LowerError {
-                        message: format!("MIR function '{}' stores to immutable variable '{}'", function.name, name),
-                        span: instruction.span,
-                    }),
-                    Some(_) => {}
-                }
+            let Some((name, requires_mutable)) = binding_use else {
+                continue;
+            };
+            let available = bindings.get(name).and_then(|candidates| {
+                candidates
+                    .iter()
+                    .filter(|(definition_block, definition_position, _)| {
+                        if *definition_block == block_index {
+                            definition_position.is_none_or(|position| position < instruction_index)
+                        } else {
+                            reachable[block_index]
+                                && reachable[*definition_block]
+                                && dominators[block_index].contains(definition_block)
+                        }
+                    })
+                    .max_by_key(|(definition_block, definition_position, _)| {
+                        (
+                            dominators[*definition_block].len(),
+                            definition_position.unwrap_or(0),
+                        )
+                    })
+            });
+            match available {
+                None => errors.push(LowerError {
+                    message: format!(
+                        "MIR function '{}' reads or writes variable '{}' before declaration or outside its scope",
+                        function.name, name
+                    ),
+                    span: instruction.span,
+                }),
+                Some((_, _, false)) if requires_mutable => errors.push(LowerError {
+                    message: format!(
+                        "MIR function '{}' stores to immutable variable '{}'",
+                        function.name, name
+                    ),
+                    span: instruction.span,
+                }),
+                Some(_) => {}
             }
         }
     }
@@ -448,13 +493,17 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
         };
         let valid = if definition_block == use_block {
             definition_position < use_position
+        } else if reachable[use_block] {
+            reachable[definition_block] && dominators[use_block].contains(&definition_block)
         } else {
-            reachable[use_block] && reachable[definition_block]
-                && dominators[use_block].contains(&definition_block)
+            false
         };
         if !valid {
             errors.push(LowerError {
-                message: format!("MIR function '{}' uses value {} before its definition or outside its defining block's dominance", function.name, value.0),
+                message: format!(
+                    "MIR function '{}' uses value {} before its definition or outside its defining block's dominance",
+                    function.name, value.0
+                ),
                 span,
             });
         }
@@ -462,30 +511,348 @@ fn validate_value_dominance(function: &MirFunction, errors: &mut Vec<LowerError>
 
     for (block_index, block) in function.blocks.iter().enumerate() {
         for (instruction_index, instruction) in block.instructions.iter().enumerate() {
-            let mut check = |value| check_use(value, block_index, instruction_index, instruction.span);
+            let mut check =
+                |value| check_use(value, block_index, instruction_index, instruction.span);
             match &instruction.kind {
                 InstructionKind::Declare { value, .. } => {
-                    if let Some(value) = value { check(*value); }
+                    if let Some(value) = value {
+                        check(*value);
+                    }
                 }
-                InstructionKind::Store { value, .. } => check(*value),
+                InstructionKind::Store { value, .. } | InstructionKind::Move { value, .. } => {
+                    check(*value)
+                }
                 InstructionKind::Unary { operand, .. } => check(*operand),
-                InstructionKind::Binary { left, right, .. } => { check(*left); check(*right); }
-                InstructionKind::Call { arguments, .. } => {
-                    for value in arguments { check(*value); }
+                InstructionKind::Binary { left, right, .. } => {
+                    check(*left);
+                    check(*right);
                 }
-                InstructionKind::Integer(_) | InstructionKind::Float(_) |
-                InstructionKind::String(_) | InstructionKind::Boolean(_) |
-                InstructionKind::Load { .. } => {}
+                InstructionKind::Call { arguments, .. } => {
+                    for value in arguments {
+                        check(*value);
+                    }
+                }
+                InstructionKind::Integer(_)
+                | InstructionKind::Float(_)
+                | InstructionKind::String(_)
+                | InstructionKind::Boolean(_)
+                | InstructionKind::Load { .. } => {}
             }
         }
-        let span = block.instructions.last().map(|instruction| instruction.span)
+
+        let span = block
+            .instructions
+            .last()
+            .map(|instruction| instruction.span)
             .unwrap_or_else(validation_span);
         if let Some(terminator) = &block.terminator {
             match terminator {
-                Terminator::Branch { condition, .. } =>
-                    check_use(*condition, block_index, block.instructions.len(), span),
-                Terminator::Return(Some(value)) =>
-                    check_use(*value, block_index, block.instructions.len(), span),
+                Terminator::Branch { condition, .. } => {
+                    check_use(*condition, block_index, block.instructions.len(), span);
+                }
+                Terminator::Return(Some(value)) => {
+                    check_use(*value, block_index, block.instructions.len(), span);
+                }
+                Terminator::Jump(_) | Terminator::Return(None) => {}
+            }
+        }
+    }
+}
+
+/// Check all type relationships that can be proven from MIR's explicit value
+/// producers and the module's function signatures. Loads remain unknown here
+/// because the initial MIR local-binding representation does not carry types.
+fn validate_instruction_types(
+    module: &MirModule,
+    function: &MirFunction,
+    errors: &mut Vec<LowerError>,
+) {
+    use std::collections::{HashMap, HashSet};
+
+    let mut signatures = HashMap::<String, (Vec<MirType>, MirType)>::new();
+    for candidate in &module.functions {
+        let signature = (
+            candidate
+                .parameters
+                .iter()
+                .map(|parameter| parameter.ty)
+                .collect(),
+            candidate.return_type,
+        );
+        if signatures
+            .insert(candidate.name.clone(), signature)
+            .is_some()
+        {
+            errors.push(LowerError {
+                message: format!(
+                    "MIR module contains duplicate function '{}'",
+                    candidate.name
+                ),
+                span: validation_span(),
+            });
+        }
+    }
+
+    let mut definitions = HashMap::<ValueId, &Instruction>::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            if let Some(value) = instruction.result {
+                definitions.entry(value).or_insert(instruction);
+            }
+        }
+    }
+
+    fn infer_type(
+        value: ValueId,
+        definitions: &HashMap<ValueId, &Instruction>,
+        signatures: &HashMap<String, (Vec<MirType>, MirType)>,
+        cache: &mut HashMap<ValueId, Option<MirType>>,
+        active: &mut HashSet<ValueId>,
+    ) -> Option<MirType> {
+        if let Some(cached) = cache.get(&value) {
+            return *cached;
+        }
+        if !active.insert(value) {
+            return None;
+        }
+        let inferred = definitions
+            .get(&value)
+            .and_then(|instruction| match &instruction.kind {
+                InstructionKind::Integer(_) => Some(MirType::Int),
+                InstructionKind::Float(_) => Some(MirType::Float),
+                InstructionKind::String(_) => Some(MirType::String),
+                InstructionKind::Boolean(_) => Some(MirType::Bool),
+                InstructionKind::Load { .. } => None,
+                InstructionKind::Move { value, .. } => {
+                    infer_type(*value, definitions, signatures, cache, active)
+                }
+                InstructionKind::Unary { operator, operand } => {
+                    let operand_type =
+                        infer_type(*operand, definitions, signatures, cache, active)?;
+                    match operator {
+                        TokenKind::Minus
+                            if matches!(operand_type, MirType::Int | MirType::Float) =>
+                        {
+                            Some(operand_type)
+                        }
+                        TokenKind::Bang if operand_type == MirType::Bool => Some(MirType::Bool),
+                        _ => None,
+                    }
+                }
+                InstructionKind::Binary {
+                    left,
+                    operator,
+                    right,
+                } => {
+                    let left_type = infer_type(*left, definitions, signatures, cache, active)?;
+                    let right_type = infer_type(*right, definitions, signatures, cache, active)?;
+                    binary_result_type(left_type, operator, right_type)
+                }
+                InstructionKind::Call { name, .. } if name == "print" => Some(MirType::Unit),
+                InstructionKind::Call { name, .. } => {
+                    signatures.get(name).map(|(_, result)| *result)
+                }
+                InstructionKind::Declare { .. } | InstructionKind::Store { .. } => None,
+            });
+        active.remove(&value);
+        cache.insert(value, inferred);
+        inferred
+    }
+
+    fn binary_result_type(left: MirType, operator: &TokenKind, right: MirType) -> Option<MirType> {
+        match operator {
+            TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+                if left == right && matches!(left, MirType::Int | MirType::Float) =>
+            {
+                Some(left)
+            }
+            TokenKind::Less
+            | TokenKind::LessEqual
+            | TokenKind::Greater
+            | TokenKind::GreaterEqual
+                if left == right && matches!(left, MirType::Int | MirType::Float) =>
+            {
+                Some(MirType::Bool)
+            }
+            TokenKind::Equal | TokenKind::NotEqual if left == right && left != MirType::Unit => {
+                Some(MirType::Bool)
+            }
+            TokenKind::Ampersand | TokenKind::Pipe | TokenKind::Caret
+                if left == MirType::Int && right == MirType::Int =>
+            {
+                Some(MirType::Int)
+            }
+            _ => None,
+        }
+    }
+
+    let mut cache = HashMap::<ValueId, Option<MirType>>::new();
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            match &instruction.kind {
+                InstructionKind::Unary { operator, operand } => {
+                    if let Some(operand_type) = infer_type(
+                        *operand,
+                        &definitions,
+                        &signatures,
+                        &mut cache,
+                        &mut HashSet::new(),
+                    ) {
+                        let valid = matches!(
+                            (operator, operand_type),
+                            (TokenKind::Minus, MirType::Int | MirType::Float)
+                                | (TokenKind::Bang, MirType::Bool)
+                        );
+                        if !valid {
+                            errors.push(LowerError {
+                                message: format!(
+                                    "MIR function '{}' applies an invalid unary operator to {:?}",
+                                    function.name, operand_type
+                                ),
+                                span: instruction.span,
+                            });
+                        }
+                    }
+                }
+                InstructionKind::Binary {
+                    left,
+                    operator,
+                    right,
+                } => {
+                    let left_type = infer_type(
+                        *left,
+                        &definitions,
+                        &signatures,
+                        &mut cache,
+                        &mut HashSet::new(),
+                    );
+                    let right_type = infer_type(
+                        *right,
+                        &definitions,
+                        &signatures,
+                        &mut cache,
+                        &mut HashSet::new(),
+                    );
+                    if let (Some(left_type), Some(right_type)) = (left_type, right_type) {
+                        if binary_result_type(left_type, operator, right_type).is_none() {
+                            errors.push(LowerError {
+                                message: format!(
+                                    "MIR function '{}' has incompatible {:?} operands for {:?}",
+                                    function.name, left_type, operator
+                                ),
+                                span: instruction.span,
+                            });
+                        }
+                    }
+                }
+                InstructionKind::Call { name, arguments } => {
+                    if name == "print" {
+                        continue;
+                    }
+                    match signatures.get(name) {
+                        None => errors.push(LowerError {
+                            message: format!(
+                                "MIR function '{}' calls unknown function '{}'",
+                                function.name, name
+                            ),
+                            span: instruction.span,
+                        }),
+                        Some((parameters, _)) => {
+                            if arguments.len() != parameters.len() {
+                                errors.push(LowerError {
+                                    message: format!(
+                                        "MIR call to '{}' expects {} argument(s), found {}",
+                                        name,
+                                        parameters.len(),
+                                        arguments.len()
+                                    ),
+                                    span: instruction.span,
+                                });
+                            }
+                            for (index, (argument, expected)) in
+                                arguments.iter().zip(parameters).enumerate()
+                            {
+                                if let Some(actual) = infer_type(
+                                    *argument,
+                                    &definitions,
+                                    &signatures,
+                                    &mut cache,
+                                    &mut HashSet::new(),
+                                ) {
+                                    if actual != *expected {
+                                        errors.push(LowerError {
+                                            message: format!(
+                                                "MIR call argument {} to '{}' has type {:?}, expected {:?}",
+                                                index + 1, name, actual, expected
+                                            ),
+                                            span: instruction.span,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                InstructionKind::Integer(_)
+                | InstructionKind::Float(_)
+                | InstructionKind::String(_)
+                | InstructionKind::Boolean(_)
+                | InstructionKind::Load { .. }
+                | InstructionKind::Move { .. }
+                | InstructionKind::Declare { .. }
+                | InstructionKind::Store { .. } => {}
+            }
+        }
+
+        if let Some(terminator) = &block.terminator {
+            let span = block
+                .instructions
+                .last()
+                .map(|instruction| instruction.span)
+                .unwrap_or_else(validation_span);
+            match terminator {
+                Terminator::Branch { condition, .. } => {
+                    if let Some(actual) = infer_type(
+                        *condition,
+                        &definitions,
+                        &signatures,
+                        &mut cache,
+                        &mut HashSet::new(),
+                    ) {
+                        if actual != MirType::Bool {
+                            errors.push(LowerError {
+                                message: format!(
+                                    "MIR branch condition must be Bool, found {:?}",
+                                    actual
+                                ),
+                                span,
+                            });
+                        }
+                    }
+                }
+                Terminator::Return(Some(value)) => {
+                    if let Some(actual) = infer_type(
+                        *value,
+                        &definitions,
+                        &signatures,
+                        &mut cache,
+                        &mut HashSet::new(),
+                    ) {
+                        if actual != function.return_type {
+                            errors.push(LowerError {
+                                message: format!(
+                                    "MIR function '{}' returns {:?}, but declares {:?}",
+                                    function.name, actual, function.return_type
+                                ),
+                                span,
+                            });
+                        }
+                    }
+                }
                 Terminator::Jump(_) | Terminator::Return(None) => {}
             }
         }
@@ -503,12 +870,24 @@ fn type_from_name(name: &str) -> Option<MirType> {
     }
 }
 
-pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
+/// Test-only convenience for MIR cases that do not exercise ownership.
+#[cfg(test)]
+fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
+    lower_with_ownership(program, &crate::source_ownership::OwnershipPlan::default())
+}
+
+pub fn lower_with_ownership(
+    program: &Program,
+    ownership: &crate::source_ownership::OwnershipPlan,
+) -> Result<MirModule, Vec<LowerError>> {
     let mut module = MirModule::default();
     let mut errors = Vec::new();
     let mut top_level = Vec::new();
 
     for statement in &program.statements {
+        if let Stmt::Struct { .. } = statement {
+            continue;
+        }
         if let Stmt::Function {
             name,
             params,
@@ -549,7 +928,7 @@ pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
                 None => MirType::Unit,
             };
             if valid {
-                match Builder::new(name.clone(), parameters, result).body(body) {
+                match Builder::new(name.clone(), parameters, result, ownership).body(body) {
                     Ok(function) => module.functions.push(function),
                     Err(mut found) => errors.append(&mut found),
                 }
@@ -562,7 +941,9 @@ pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
     }
 
     if !top_level.is_empty() {
-        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit).body(&top_level) {
+        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit, ownership)
+            .body(&top_level)
+        {
             Ok(function) => module.functions.insert(0, function),
             Err(mut found) => errors.append(&mut found),
         }
@@ -579,9 +960,15 @@ struct Builder {
     function: MirFunction,
     next_value: u32,
     errors: Vec<LowerError>,
+    ownership: crate::source_ownership::OwnershipPlan,
 }
 impl Builder {
-    fn new(name: String, parameters: Vec<MirParameter>, return_type: MirType) -> Self {
+    fn new(
+        name: String,
+        parameters: Vec<MirParameter>,
+        return_type: MirType,
+        ownership: &crate::source_ownership::OwnershipPlan,
+    ) -> Self {
         Self {
             function: MirFunction {
                 name,
@@ -595,6 +982,7 @@ impl Builder {
             },
             next_value: 0,
             errors: Vec::new(),
+            ownership: ownership.clone(),
         }
     }
     fn block(&mut self) -> BlockId {
@@ -683,6 +1071,10 @@ impl Builder {
     }
     fn statement(&mut self, statement: &Stmt, current: BlockId) -> BlockId {
         match statement {
+            Stmt::Struct { span, .. } => {
+                self.error("nested structure declarations are not supported", *span);
+                current
+            }
             Stmt::Let {
                 name,
                 mutable,
@@ -815,23 +1207,9 @@ impl Builder {
                 }
                 exit
             }
-            Stmt::Import { span, .. } => {
-                self.error(
-                    "module imports are resolved by the interpreter and are not yet lowered to MIR",
-                    *span,
-                );
-                current
-            }
             Stmt::For { span, .. } => {
                 self.error(
                     "for-loop lowering is deferred until iterable types are implemented",
-                    *span,
-                );
-                current
-            }
-            Stmt::Raise { span, .. } | Stmt::Try { span, .. } => {
-                self.error(
-                    "exception handling is supported by the interpreter but not yet lowered to MIR",
                     *span,
                 );
                 current
@@ -859,24 +1237,34 @@ impl Builder {
             Expr::Boolean { value, span } => {
                 self.emit(block, InstructionKind::Boolean(*value), *span, true)
             }
-            Expr::List { span, .. } => {
-                self.error("list literals are not supported by the current MIR backend", *span);
+            Expr::Identifier { name, span } => {
+                let loaded = self.emit(
+                    block,
+                    InstructionKind::Load { name: name.clone() },
+                    *span,
+                    true,
+                )?;
+                if self.ownership.consumes(*span) {
+                    self.emit(
+                        block,
+                        InstructionKind::Move {
+                            value: loaded,
+                            source: name.clone(),
+                        },
+                        *span,
+                        true,
+                    )
+                } else {
+                    Some(loaded)
+                }
+            }
+            Expr::StructLiteral { name, span, .. } => {
+                self.error(
+                    format!("structure value '{name}' is not yet supported by MIR lowering"),
+                    *span,
+                );
                 None
             }
-            Expr::Dict { span, .. } => {
-                self.error("dictionary literals are not supported by the current MIR backend", *span);
-                None
-            }
-            Expr::Tuple { span, .. } => {
-                self.error("tuple literals are not supported by the current MIR backend", *span);
-                None
-            }
-            Expr::Identifier { name, span } => self.emit(
-                block,
-                InstructionKind::Load { name: name.clone() },
-                *span,
-                true,
-            ),
             Expr::Unary {
                 operator,
                 operand,
@@ -961,8 +1349,26 @@ mod tests {
         let tokens = tokenize(source).unwrap();
         let program = parse(&tokens).unwrap();
         crate::semantic::analyze(&program).unwrap();
-        crate::typecheck::check(&program).unwrap();
-        lower(&program)
+        let ownership = crate::typecheck::check_with_ownership(&program).unwrap();
+        super::lower_with_ownership(&program, &ownership)
+    }
+
+    #[test]
+    fn lowers_only_typechecked_string_transfers_as_move_instructions() {
+        let module = compile(
+            "function main():\n    let text: String = \"owned\"\n    print(text)\n    let next: String = text\n    return\n",
+        )
+        .unwrap();
+        let instructions = module.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| block.instructions.iter())
+            .collect::<Vec<_>>();
+        let moves = instructions
+            .iter()
+            .filter(|instruction| matches!(instruction.kind, InstructionKind::Move { .. }))
+            .count();
+        assert_eq!(moves, 1, "only the initializer transfer should move");
     }
 
     #[test]
@@ -1006,8 +1412,12 @@ mod tests {
             .any(|b| matches!(b.terminator.as_ref(), Some(Terminator::Jump(_)))));
     }
     #[test]
-    fn lowers_module_statements_into_an_initializer() {
-        let module = compile("let answer: Int = 42\nprint(answer)\n").unwrap();
+    fn lowering_can_still_construct_a_module_initializer_for_internal_use() {
+        let tokens = tokenize("let answer: Int = 42\nprint(answer)\n").unwrap();
+        let program = parse(&tokens).unwrap();
+        let module =
+            super::lower_with_ownership(&program, &crate::source_ownership::OwnershipPlan::default())
+                .unwrap();
         assert_eq!(module.functions[0].name, "__mosh_init");
     }
 
@@ -1098,21 +1508,152 @@ mod tests {
     }
 
     #[test]
-    fn validator_rejects_value_used_before_definition() {
-        let mut module = compile("function main():\n    let value = 1\n    print(value)\n").unwrap();
-        let instructions = &mut module.functions[0].blocks[0].instructions;
-        instructions.swap(0, 1);
+    fn validator_rejects_same_block_use_before_definition() {
+        let mut module = compile("function main() -> Int:\n    return 1 + 2\n").unwrap();
+        module.functions[0].blocks[0].instructions.swap(0, 2);
         let errors = super::validate(&module).unwrap_err();
-        assert!(errors.iter().any(|error| error.message.contains("uses value 0 before its definition")));
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("before its definition")));
     }
 
     #[test]
-    fn validator_rejects_load_before_local_declaration() {
-        let mut module = compile("function main():\n    let value = 1\n    print(value)\n").unwrap();
-        let instructions = &mut module.functions[0].blocks[0].instructions;
-        instructions.swap(1, 2);
+    fn validator_rejects_branch_local_value_used_after_merge() {
+        let mut module = compile(
+            "function main(flag: Bool) -> Int:\n    if flag:\n        let x = 1\n    return 2\n",
+        )
+        .unwrap();
+        let merge = module.functions[0].blocks.last_mut().unwrap();
+        let returned = merge.instructions.last().unwrap().result.unwrap();
+        let new_value = super::ValueId(3);
+        let span = merge.instructions.last().unwrap().span;
+        merge.instructions.push(super::Instruction {
+            result: Some(new_value),
+            kind: InstructionKind::Binary {
+                left: super::ValueId(1),
+                operator: crate::lexer::TokenKind::Plus,
+                right: returned,
+            },
+            span,
+        });
+        merge.terminator = Some(Terminator::Return(Some(new_value)));
         let errors = super::validate(&module).unwrap_err();
-        assert!(errors.iter().any(|error| error.message.contains("before declaration or outside its scope")));
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("dominance")));
+    }
+
+    #[test]
+    fn validator_rejects_known_return_and_branch_type_mismatches() {
+        let mut module = compile("function main() -> Int:\n    return 1\n").unwrap();
+        module.functions[0].return_type = super::MirType::Bool;
+        let errors = super::validate(&module).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("returns Int")));
+
+        let mut module =
+            compile("function main() -> Unit:\n    if true:\n        print(1)\n").unwrap();
+        let block = &mut module.functions[0].blocks[0];
+        let span = block.instructions[0].span;
+        block.instructions.push(super::Instruction {
+            result: Some(super::ValueId(1)),
+            kind: InstructionKind::Integer("9".into()),
+            span,
+        });
+        if let Some(Terminator::Branch { condition, .. }) = &mut block.terminator {
+            *condition = super::ValueId(1);
+        }
+        let errors = super::validate(&module).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("branch condition must be Bool")));
+    }
+
+    #[test]
+    fn validator_checks_call_signatures_and_argument_types() {
+        let mut module = compile(
+            "function consume(value: Int) -> Unit:\n    return\nfunction main() -> Unit:\n    consume(1)\n",
+        )
+        .unwrap();
+        module.functions[0].parameters[0].ty = super::MirType::Bool;
+        let errors = super::validate(&module).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("call argument 1")));
+    }
+
+    #[test]
+    fn validator_rejects_loads_of_undeclared_or_out_of_scope_variables() {
+        let mut module = compile(
+            "function main(flag: Bool) -> Int:\n    if flag:\n        let local = 1\n    return 2\n",
+        )
+        .unwrap();
+        let merge = module.functions[0].blocks.last_mut().unwrap();
+        let span = merge.instructions.last().unwrap().span;
+        merge.instructions.insert(
+            0,
+            super::Instruction {
+                result: Some(super::ValueId(3)),
+                kind: InstructionKind::Load {
+                    name: "local".into(),
+                },
+                span,
+            },
+        );
+        let errors = super::validate(&module).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("outside its scope")));
+    }
+
+    #[test]
+    fn validator_rejects_stores_to_immutable_parameters() {
+        let mut module =
+            compile("function main(value: Int) -> Unit:\n    let x = 1\n    return\n").unwrap();
+        let block = &mut module.functions[0].blocks[0];
+        let span = block.instructions[0].span;
+        block.instructions.push(super::Instruction {
+            result: Some(super::ValueId(1)),
+            kind: InstructionKind::Integer("7".into()),
+            span,
+        });
+        block.instructions.push(super::Instruction {
+            result: None,
+            kind: InstructionKind::Store {
+                name: "value".into(),
+                value: super::ValueId(1),
+            },
+            span,
+        });
+        let errors = super::validate(&module).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("stores to immutable")));
+    }
+
+    #[test]
+    fn validator_accepts_loop_condition_used_in_dominated_body() {
+        let mut module =
+            compile("function main() -> Unit:\n    while true:\n        print(1)\n").unwrap();
+        let condition = module.functions[0].blocks[1].instructions[0]
+            .result
+            .unwrap();
+        let body = &mut module.functions[0].blocks[2];
+        let span = body.instructions[0].span;
+        body.instructions.insert(
+            0,
+            super::Instruction {
+                result: None,
+                kind: InstructionKind::Declare {
+                    name: "loop_condition".into(),
+                    mutable: false,
+                    value: Some(condition),
+                },
+                span,
+            },
+        );
+        assert!(super::validate(&module).is_ok());
     }
 
     #[test]
