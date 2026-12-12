@@ -1,0 +1,3 @@
+function main() -> Int:
+    print("Hello from native Mosh")
+    return 0
