@@ -631,7 +631,9 @@ impl<'a> FunctionEmitter<'a> {
                         }
                         Err(errors) => self.errors.extend(errors),
                     }
-                }            InstructionKind::Load { name } => {
+                }
+            }
+            InstructionKind::Load { name } => {
                 let Some(binding) = resolve_binding(
                     name,
                     block_index,
