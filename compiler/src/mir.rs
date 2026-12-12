@@ -26,6 +26,9 @@ pub enum InstructionKind {
     Load {
         name: String,
     },
+    Move {
+        value: ValueId,
+    },
     Declare {
         name: String,
         mutable: bool,
@@ -201,7 +204,8 @@ pub fn validate(module: &MirModule) -> Result<(), Vec<LowerError>> {
                     | InstructionKind::Float(_)
                     | InstructionKind::String(_)
                     | InstructionKind::Boolean(_)
-                    | InstructionKind::Load { .. } => {}
+                    | InstructionKind::Load { .. }
+                | InstructionKind::Move { .. } => {}
                 }
             }
 
@@ -616,6 +620,7 @@ fn validate_instruction_types(
                 InstructionKind::String(_) => Some(MirType::String),
                 InstructionKind::Boolean(_) => Some(MirType::Bool),
                 InstructionKind::Load { .. } => None,
+                InstructionKind::Move { value } => infer_type(*value, definitions, signatures, cache, active),
                 InstructionKind::Unary { operator, operand } => {
                     let operand_type =
                         infer_type(*operand, definitions, signatures, cache, active)?;
@@ -792,6 +797,7 @@ fn validate_instruction_types(
                 | InstructionKind::String(_)
                 | InstructionKind::Boolean(_)
                 | InstructionKind::Load { .. }
+                | InstructionKind::Move { .. }
                 | InstructionKind::Declare { .. }
                 | InstructionKind::Store { .. } => {}
             }
@@ -860,6 +866,13 @@ fn type_from_name(name: &str) -> Option<MirType> {
 }
 
 pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
+    lower_with_ownership(program, &crate::typecheck::OwnershipPlan::default())
+}
+
+pub fn lower_with_ownership(
+    program: &Program,
+    ownership: &crate::typecheck::OwnershipPlan,
+) -> Result<MirModule, Vec<LowerError>> {
     let mut module = MirModule::default();
     let mut errors = Vec::new();
     let mut top_level = Vec::new();
@@ -908,7 +921,7 @@ pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
                 None => MirType::Unit,
             };
             if valid {
-                match Builder::new(name.clone(), parameters, result).body(body) {
+                match Builder::new(name.clone(), parameters, result, ownership).body(body) {
                     Ok(function) => module.functions.push(function),
                     Err(mut found) => errors.append(&mut found),
                 }
@@ -921,7 +934,7 @@ pub fn lower(program: &Program) -> Result<MirModule, Vec<LowerError>> {
     }
 
     if !top_level.is_empty() {
-        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit).body(&top_level) {
+        match Builder::new("__mosh_init".into(), Vec::new(), MirType::Unit, ownership).body(&top_level) {
             Ok(function) => module.functions.insert(0, function),
             Err(mut found) => errors.append(&mut found),
         }
@@ -938,9 +951,10 @@ struct Builder {
     function: MirFunction,
     next_value: u32,
     errors: Vec<LowerError>,
+    ownership: crate::typecheck::OwnershipPlan,
 }
 impl Builder {
-    fn new(name: String, parameters: Vec<MirParameter>, return_type: MirType) -> Self {
+    fn new(name: String, parameters: Vec<MirParameter>, return_type: MirType, ownership: &crate::typecheck::OwnershipPlan) -> Self {
         Self {
             function: MirFunction {
                 name,
@@ -954,6 +968,7 @@ impl Builder {
             },
             next_value: 0,
             errors: Vec::new(),
+            ownership: ownership.clone(),
         }
     }
     fn block(&mut self) -> BlockId {
@@ -1208,12 +1223,19 @@ impl Builder {
             Expr::Boolean { value, span } => {
                 self.emit(block, InstructionKind::Boolean(*value), *span, true)
             }
-            Expr::Identifier { name, span } => self.emit(
-                block,
-                InstructionKind::Load { name: name.clone() },
-                *span,
-                true,
-            ),
+            Expr::Identifier { name, span } => {
+                let loaded = self.emit(
+                    block,
+                    InstructionKind::Load { name: name.clone() },
+                    *span,
+                    true,
+                )?;
+                if self.ownership.consumes(*span) {
+                    self.emit(block, InstructionKind::Move { value: loaded }, *span, true)
+                } else {
+                    Some(loaded)
+                }
+            },
             Expr::StructLiteral { name, span, .. } => {
                 self.error(
                     format!("structure value '{name}' is not yet supported by MIR lowering"),
