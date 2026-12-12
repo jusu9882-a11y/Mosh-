@@ -400,28 +400,31 @@ impl MoshString {
     /// # Safety
     /// data must be the unique live allocation transferred by
     /// MoshString::into_raw_parts, with its original capacity unchanged.
-    /// The descriptor must not have been reclaimed or freed before.
+    /// length must not exceed capacity. The descriptor must not have been
+    /// reclaimed or freed before.
     pub unsafe fn from_raw_parts(parts: MoshStringRawParts) -> Result<Self, AllocationError> {
-        if parts.length > parts.capacity || parts.data.is_null() {
-            return Err(AllocationError::InvalidLayout {
-                size: parts.capacity,
-                align: 1,
-            });
+        let invalid_layout = || AllocationError::InvalidLayout {
+            size: parts.capacity,
+            align: 1,
+        };
+        if parts.length > parts.capacity {
+            return Err(invalid_layout());
         }
+        let pointer = NonNull::new(parts.data).ok_or_else(invalid_layout)?;
+        let layout = Layout::from_size_align(parts.capacity.max(1), 1)
+            .map_err(|_| invalid_layout())?;
+
         // SAFETY: the caller guarantees that data points to a live allocation
         // of capacity bytes transferred by into_raw_parts.
         let bytes = unsafe { std::slice::from_raw_parts(parts.data, parts.length) };
-        std::str::from_utf8(bytes).map_err(|_| AllocationError::InvalidUtf8)?;
-        let layout = Layout::from_size_align(parts.capacity.max(1), 1).map_err(|_| {
-            AllocationError::InvalidLayout {
-                size: parts.capacity,
-                align: 1,
-            }
-        })?;
-        let pointer = NonNull::new(parts.data).ok_or(AllocationError::InvalidLayout {
-            size: parts.capacity,
-            align: 1,
-        })?;
+        if std::str::from_utf8(bytes).is_err() {
+            // The descriptor consumed the allocation. Do not leak it when
+            // validation fails; it was allocated by GlobalAllocator.
+            // SAFETY: pointer and layout are the original transferred pair.
+            unsafe { GlobalAllocator.deallocate(pointer, layout) };
+            return Err(AllocationError::InvalidUtf8);
+        }
+
         Ok(Self {
             storage: Allocation {
                 pointer,
