@@ -277,7 +277,13 @@ fn infer_value_type(
                 resolve_binding(name, *block, *position, bindings, flow).map(|binding| binding.ty)
             }
             InstructionKind::Move { value } => infer_value_type(
-                *value, definitions, bindings, flow, signatures, cache, active,
+                *value,
+                definitions,
+                bindings,
+                flow,
+                signatures,
+                cache,
+                active,
             ),
             InstructionKind::Unary { operator, operand } => {
                 let operand_type = infer_value_type(
@@ -634,16 +640,14 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
             }
-            InstructionKind::Move { value } => {
-                match self.value(*value) {
-                    Ok(operand) => {
-                        if let Some(id) = instruction.result {
-                            self.values.insert(id, operand);
-                        }
+            InstructionKind::Move { value } => match self.value(*value) {
+                Ok(operand) => {
+                    if let Some(id) = instruction.result {
+                        self.values.insert(id, operand);
                     }
-                    Err(errors) => self.errors.extend(errors),
                 }
-            }
+                Err(errors) => self.errors.extend(errors),
+            },
             InstructionKind::Load { name } => {
                 let Some(binding) = resolve_binding(
                     name,
