@@ -1387,6 +1387,41 @@ mod tests {
     }
 
     #[test]
+    fn native_executable_transfers_owned_string_storage() {
+        use std::process::Command;
+
+        let ir = compile(
+            "function main() -> Int:\n    let first: String = \"owned\"\n    let second: String = first\n    print(second)\n    return 0\n",
+        )
+        .unwrap();
+        assert!(ir.contains("store ptr null, ptr %"), "move must clear source storage");
+        let base = std::env::temp_dir().join(format!("mosh-string-move-{}", std::process::id()));
+        let ir_path = base.with_extension("ll");
+        let executable = base.with_extension("bin");
+        std::fs::write(&ir_path, ir).unwrap();
+        let compiled = Command::new("clang")
+            .arg("-x")
+            .arg("ir")
+            .arg(&ir_path)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("clang must be installed for the native string move test");
+        assert!(
+            compiled.status.success(),
+            "clang rejected string move LLVM IR: {}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let executed = Command::new(&executable)
+            .output()
+            .expect("generated string move executable should run");
+        let _ = std::fs::remove_file(&ir_path);
+        let _ = std::fs::remove_file(&executable);
+        assert!(executed.status.success());
+        assert_eq!(String::from_utf8_lossy(&executed.stdout), "owned\\n");
+    }
+
+    #[test]
     fn native_executable_passes_and_returns_string_values() {
         use std::process::Command;
 
